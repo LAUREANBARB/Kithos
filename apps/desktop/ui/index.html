@@ -7,18 +7,61 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <main class="shell">
-      <header class="topbar">
-        <span class="mark">Kithos</span>
-        <span class="stage">P0 spike</span>
-      </header>
-      <section class="panel">
-        <h1>Nothing is wired up yet</h1>
-        <p>
-          This window exists to prove the Tauri shell builds and renders on this
-          machine. Screen capture and transport come next.
-        </p>
-      </section>
-    </main>
+    <section id="auth" class="auth">
+      <form id="auth-form" class="auth-card" autocomplete="off">
+        <h1 class="wordmark">Kithos</h1>
+        <p id="auth-hint" class="hint">Sign in to your server.</p>
+
+        <label for="server">Server</label>
+        <input id="server" name="server" value="http://127.0.0.1:8080" spellcheck="false" />
+
+        <label for="username">Username</label>
+        <input id="username" name="username" spellcheck="false" autocapitalize="none" />
+
+        <label id="display-row" for="display_name" hidden>Display name</label>
+        <input id="display_name" name="display_name" hidden />
+
+        <label for="password">Password</label>
+        <input id="password" name="password" type="password" />
+
+        <p id="auth-error" class="error" hidden></p>
+
+        <div class="auth-actions">
+          <button id="submit" type="submit">Sign in</button>
+          <button id="toggle" type="button" class="ghost">Create account</button>
+        </div>
+      </form>
+    </section>
+
+    <section id="app" class="app" hidden>
+      <aside class="sidebar">
+        <div class="guild" id="guild-name">Kithos</div>
+        <nav id="channels" class="channels"></nav>
+        <div class="account">
+          <span id="account-name"></span>
+          <button id="sign-out" class="ghost small" type="button">Sign out</button>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="channel-head">
+          <h2 id="channel-name">general</h2>
+          <span id="connection" class="connection">connected</span>
+        </header>
+
+        <div id="messages" class="messages">
+          <button id="load-older" class="load-older ghost small" type="button" hidden>
+            Load older messages
+          </button>
+        </div>
+
+        <form id="composer" class="composer">
+          <input id="message-input" placeholder="Message" autocomplete="off" />
+          <button type="submit">Send</button>
+        </form>
+      </main>
+    </section>
+
+    <script src="app.js"></script>
   </body>
 </html>

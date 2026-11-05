@@ -1,0 +1,294 @@
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use kithos_proto::{
+    AuthResponse, Channel, Event, Guild, LoginRequest, Message, MessagePage, RegisterRequest,
+    SendMessageRequest, User, PROTOCOL_HEADER, PROTOCOL_VERSION,
+};
+use serde::de::DeserializeOwned;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::Mutex;
+use tauri::async_runtime::JoinHandle;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+pub const MESSAGE_NEW: &str = "message_new";
+
+pub struct Session {
+    base: String,
+    token: Option<String>,
+}
+
+pub struct AppState {
+    session: Mutex<Session>,
+    events: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl AppState {
+    pub fn new() -> Self {
+        Self {
+            session: Mutex::new(Session {
+                base: "http://127.0.0.1:8080".to_string(),
+                token: None,
+            }),
+            events: Mutex::new(None),
+        }
+    }
+
+    async fn base_and_token(&self) -> Result<(String, String), String> {
+        let session = self.session.lock().await;
+        let token = session
+            .token
+            .clone()
+            .ok_or("not signed in")?;
+        Ok((session.base.clone(), token))
+    }
+
+    async fn authed(&self, method: reqwest::Method, path: &str) -> Result<reqwest::RequestBuilder, String> {
+        let (base, token) = self.base_and_token().await?;
+        Ok(http_client()
+            .request(method, format!("{base}{path}"))
+            .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
+            .bearer_auth(token))
+    }
+}
+
+#[cfg(debug_assertions)]
+pub fn dev_auto_login(state: &AppState) {
+    let Ok(credentials) = std::env::var("KITHOS_DEV_LOGIN") else {
+        return;
+    };
+    let Some((username, password)) = credentials.split_once(':') else {
+        eprintln!("dev login: expected user:password");
+        return;
+    };
+
+    let base = tauri::async_runtime::block_on(async { state.session.lock().await.base.clone() });
+    let response = tauri::async_runtime::block_on(async {
+        http_client()
+            .post(format!("{base}/auth/login"))
+            .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
+            .json(&LoginRequest { username: username.to_string(), password: password.to_string() })
+            .send()
+            .await
+    });
+
+    let Ok(response) = response else {
+        eprintln!("dev login: server unreachable");
+        return;
+    };
+
+    match tauri::async_runtime::block_on(decode::<AuthResponse>(response)) {
+        Ok(auth) => {
+            tauri::async_runtime::block_on(async {
+                state.session.lock().await.token = Some(auth.token);
+            });
+            eprintln!("dev login: signed in as {}", auth.user.username);
+        }
+        Err(error) => eprintln!("dev login failed: {error}"),
+    }
+}
+
+#[tauri::command]
+pub async fn configure(state: State<'_, AppState>, base: String) -> Result<(), String> {
+    let trimmed = base.trim().trim_end_matches('/').to_string();
+    if !(trimmed.starts_with("http://") || trimmed.starts_with("https://")) {
+        return Err("server address must start with http:// or https://".to_string());
+    }
+    state.session.lock().await.base = trimmed;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn register(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    username: String,
+    display_name: String,
+    password: String,
+) -> Result<User, String> {
+    let base = state.session.lock().await.base.clone();
+    let response = http_client()
+        .post(format!("{base}/auth/register"))
+        .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
+        .json(&RegisterRequest { username, display_name, password })
+        .send()
+        .await
+        .map_err(network_error)?;
+
+    let auth: AuthResponse = decode(response).await?;
+    finish_login(&app, &state, auth).await
+}
+
+#[tauri::command]
+pub async fn login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    username: String,
+    password: String,
+) -> Result<User, String> {
+    let base = state.session.lock().await.base.clone();
+    let response = http_client()
+        .post(format!("{base}/auth/login"))
+        .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
+        .json(&LoginRequest { username, password })
+        .send()
+        .await
+        .map_err(network_error)?;
+
+    let auth: AuthResponse = decode(response).await?;
+    finish_login(&app, &state, auth).await
+}
+
+async fn finish_login(app: &AppHandle, state: &State<'_, AppState>, auth: AuthResponse) -> Result<User, String> {
+    if let Some(handle) = state.events.lock().await.take() {
+        handle.abort();
+    }
+    state.session.lock().await.token = Some(auth.token);
+    let _ = app;
+    Ok(auth.user)
+}
+
+#[tauri::command]
+pub async fn logout(state: State<'_, AppState>) -> Result<(), String> {
+    if let Some(handle) = state.events.lock().await.take() {
+        handle.abort();
+    }
+    state.session.lock().await.token = None;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn me(state: State<'_, AppState>) -> Result<User, String> {
+    let response = state.authed(reqwest::Method::GET, "/me").await?.send().await.map_err(network_error)?;
+    decode(response).await
+}
+
+#[tauri::command]
+pub async fn guilds(state: State<'_, AppState>) -> Result<Vec<Guild>, String> {
+    let response = state.authed(reqwest::Method::GET, "/guilds").await?.send().await.map_err(network_error)?;
+    decode(response).await
+}
+
+#[tauri::command]
+pub async fn list_messages(
+    state: State<'_, AppState>,
+    channel_id: i64,
+    before: Option<i64>,
+    limit: Option<i64>,
+) -> Result<MessagePage, String> {
+    let mut path = format!("/channels/{channel_id}/messages");
+    let mut query = Vec::new();
+    if let Some(before) = before {
+        query.push(format!("before={before}"));
+    }
+    if let Some(limit) = limit {
+        query.push(format!("limit={limit}"));
+    }
+    if !query.is_empty() {
+        path.push('?');
+        path.push_str(&query.join("&"));
+    }
+
+    let response = state.authed(reqwest::Method::GET, &path).await?.send().await.map_err(network_error)?;
+    decode(response).await
+}
+
+#[tauri::command]
+pub async fn send_message(
+    state: State<'_, AppState>,
+    channel_id: i64,
+    body: String,
+) -> Result<Message, String> {
+    let response = state
+        .authed(reqwest::Method::POST, &format!("/channels/{channel_id}/messages"))
+        .await?
+        .json(&SendMessageRequest { body })
+        .send()
+        .await
+        .map_err(network_error)?;
+    decode(response).await
+}
+
+#[tauri::command]
+pub async fn connect_events(app: AppHandle) -> Result<(), String> {
+    let events_app = app.clone();
+    let state = app.state::<AppState>();
+    let (base, token) = state.base_and_token().await?;
+    let url = format!("{}/events", websocket_base(&base));
+
+    let mut request = url.into_client_request().map_err(|e| e.to_string())?;
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {token}").parse().map_err(|e| format!("{e}"))?);
+    request.headers_mut().insert(
+        PROTOCOL_HEADER,
+        PROTOCOL_VERSION.to_string().parse().map_err(|e| format!("{e}"))?,
+    );
+
+    let (socket, _) = tokio_tungstenite::connect_async(request).await.map_err(network_error)?;
+    let (mut sink, mut stream) = socket.split();
+
+    if let Some(handle) = state.events.lock().await.take() {
+        handle.abort();
+    }
+
+    let handle = tauri::async_runtime::spawn(async move {
+        while let Some(Ok(frame)) = stream.next().await {
+            let Ok(text) = frame.into_text() else {
+                continue;
+            };
+            let Ok(event) = serde_json::from_str::<Event>(&text) else {
+                continue;
+            };
+            match event {
+                Event::MessageNew(message) => {
+                    let _ = events_app.emit(MESSAGE_NEW, message);
+                }
+            }
+        }
+        let _ = sink.close().await;
+    });
+
+    *state.events.lock().await = Some(handle);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn channel_label(channel: &Channel) -> String {
+    format!("#{}", channel.name)
+}
+
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .expect("http client")
+}
+
+fn websocket_base(base: &str) -> String {
+    if let Some(rest) = base.strip_prefix("https://") {
+        format!("wss://{rest}")
+    } else if let Some(rest) = base.strip_prefix("http://") {
+        format!("ws://{rest}")
+    } else {
+        base.to_string()
+    }
+}
+
+async fn decode<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, String> {
+    let status = response.status();
+    let bytes = response.bytes().await.map_err(network_error)?;
+
+    if !status.is_success() {
+        let message = serde_json::from_slice::<kithos_proto::ErrorBody>(&bytes)
+            .map(|body| body.error)
+            .unwrap_or_else(|_| format!("request failed with {status}"));
+        return Err(message);
+    }
+
+    serde_json::from_slice(&bytes).map_err(|e| format!("unreadable response: {e}"))
+}
+
+fn network_error(error: impl std::fmt::Display) -> String {
+    format!("cannot reach the server: {error}")
+}
