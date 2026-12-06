@@ -131,7 +131,7 @@ impl PixelVideoSource for ScreenCapture {
             let (stride_y, stride_u, stride_v) = i420.strides();
             let (dst_y, dst_u, dst_v) = i420.data_mut();
 
-            let copy_plane = |plane: usize, dst: &mut [u8], dst_stride: u32| {
+            let copy_plane = |plane: usize, dst: &mut [u8], dst_stride: u32| -> bool {
                 let src_stride = frame_info.stride()[plane] as usize;
                 let rows = frame_info.height() as usize / if plane == 0 { 1 } else { 2 };
                 for row in 0..rows {
@@ -139,16 +139,22 @@ impl PixelVideoSource for ScreenCapture {
                     let dst_start = row * dst_stride as usize;
                     let len = dst_stride as usize;
                     if src_start + len > mapped.size() || dst_start + len > dst.len() {
-                        return;
+                        return false;
                     }
                     dst[dst_start..dst_start + len]
                         .copy_from_slice(&mapped[src_start..src_start + len]);
                 }
+                true
             };
 
-            copy_plane(0, dst_y, stride_y);
-            copy_plane(1, dst_u, stride_u);
-            copy_plane(2, dst_v, stride_v);
+            let copied = copy_plane(0, dst_y, stride_y)
+                && copy_plane(1, dst_u, stride_u)
+                && copy_plane(2, dst_v, stride_v);
+            if !copied {
+                return Err(SourceError::new(std::io::Error::other(
+                    "capture buffer does not match the negotiated frame geometry",
+                )));
+            }
 
             return Ok(Some(VideoFrame {
                 rotation: VideoRotation::VideoRotation0,

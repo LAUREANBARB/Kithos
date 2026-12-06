@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use kithos_proto::{
-    AuthResponse, Channel, Event, Guild, JoinRoom, LoginRequest, Message, MessagePage,
+    AuthResponse, Event, Guild, JoinRoom, LoginRequest, Message, MessagePage,
     RegisterRequest, SendMessageRequest, UpdateProfileRequest, User, PROTOCOL_HEADER,
     PROTOCOL_VERSION,
 };
@@ -123,7 +123,6 @@ pub async fn configure(state: State<'_, AppState>, base: String) -> Result<(), S
 
 #[tauri::command]
 pub async fn register(
-    app: AppHandle,
     state: State<'_, AppState>,
     username: String,
     display_name: String,
@@ -139,12 +138,11 @@ pub async fn register(
         .map_err(network_error)?;
 
     let auth: AuthResponse = decode(response).await?;
-    finish_login(&app, &state, auth).await
+    finish_login(&state, auth).await
 }
 
 #[tauri::command]
 pub async fn login(
-    app: AppHandle,
     state: State<'_, AppState>,
     username: String,
     password: String,
@@ -159,15 +157,14 @@ pub async fn login(
         .map_err(network_error)?;
 
     let auth: AuthResponse = decode(response).await?;
-    finish_login(&app, &state, auth).await
+    finish_login(&state, auth).await
 }
 
-async fn finish_login(app: &AppHandle, state: &State<'_, AppState>, auth: AuthResponse) -> Result<User, String> {
+async fn finish_login(state: &State<'_, AppState>, auth: AuthResponse) -> Result<User, String> {
     if let Some(handle) = state.events.lock().await.take() {
         handle.abort();
     }
     state.session.lock().await.token = Some(auth.token);
-    let _ = app;
     Ok(auth.user)
 }
 
@@ -253,7 +250,6 @@ pub async fn send_message(
 
 async fn stop_voice(state: &AppState) {
     if let Some(session) = state.voice.lock().await.take() {
-        session.pump.stop();
         let _ = session.room.close().await;
     }
 }
@@ -362,11 +358,6 @@ pub async fn connect_events(app: AppHandle) -> Result<(), String> {
 
     *state.events.lock().await = Some(handle);
     Ok(())
-}
-
-#[tauri::command]
-pub fn channel_label(channel: &Channel) -> String {
-    format!("#{}", channel.name)
 }
 
 fn http_client() -> reqwest::Client {
