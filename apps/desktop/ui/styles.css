@@ -69,7 +69,8 @@ button.small {
   font-size: 12px;
 }
 
-input {
+input,
+textarea {
   width: 100%;
   background: var(--bg-input);
   color: var(--text);
@@ -79,8 +80,14 @@ input {
   outline: none;
 }
 
-input:focus {
+input:focus,
+textarea:focus {
   border-color: var(--accent);
+}
+
+textarea {
+  resize: vertical;
+  font: inherit;
 }
 
 .auth {
@@ -224,6 +231,39 @@ input:focus {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
+}
+
+.account-name {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  color: var(--muted);
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.account-name:hover {
+  color: var(--text);
+}
+
+.profile-panel {
+  border-top: 1px solid var(--line);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.profile-panel label {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.profile-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
 }
 
 .connection {

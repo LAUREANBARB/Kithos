@@ -38,9 +38,21 @@
         <div class="guild" id="guild-name">Kithos</div>
         <nav id="channels" class="channels"></nav>
         <div class="account">
-          <span id="account-name"></span>
+          <button id="account-name" class="account-name" type="button"></button>
           <button id="sign-out" class="ghost small" type="button">Sign out</button>
         </div>
+
+        <form id="profile-panel" class="profile-panel" hidden>
+          <label for="profile-name">Display name</label>
+          <input id="profile-name" maxlength="48" />
+          <label for="profile-bio">Bio</label>
+          <textarea id="profile-bio" rows="3" maxlength="500"></textarea>
+          <p id="profile-error" class="error" hidden></p>
+          <div class="profile-actions">
+            <button type="submit">Save</button>
+            <button id="profile-cancel" type="button" class="ghost">Cancel</button>
+          </div>
+        </form>
       </aside>
 
       <main class="main">

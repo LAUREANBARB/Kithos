@@ -238,6 +238,39 @@ async function sendMessage(event) {
   }
 }
 
+function fillProfile() {
+  byId("profile-name").value = state.user ? state.user.display_name : "";
+  byId("profile-bio").value = state.user ? state.user.bio : "";
+  byId("profile-error").hidden = true;
+}
+
+function toggleProfile(open) {
+  const panel = byId("profile-panel");
+  const showing = open ?? panel.hidden;
+  panel.hidden = !showing;
+  if (showing) {
+    fillProfile();
+    byId("profile-name").focus();
+  }
+}
+
+async function saveProfile(event) {
+  event.preventDefault();
+  const displayName = byId("profile-name").value.trim();
+  const bio = byId("profile-bio").value.trim();
+
+  try {
+    const user = await invoke("update_profile", { displayName, bio });
+    state.user = user;
+    byId("account-name").textContent = user.display_name || user.username;
+    toggleProfile(false);
+  } catch (error) {
+    const node = byId("profile-error");
+    node.textContent = String(error);
+    node.hidden = false;
+  }
+}
+
 async function signOut() {
   await invoke("logout");
   state.user = null;
@@ -259,6 +292,9 @@ function wire() {
   byId("composer").addEventListener("submit", sendMessage);
   byId("load-older").addEventListener("click", loadOlder);
   byId("sign-out").addEventListener("click", signOut);
+  byId("account-name").addEventListener("click", () => toggleProfile());
+  byId("profile-panel").addEventListener("submit", saveProfile);
+  byId("profile-cancel").addEventListener("click", () => toggleProfile(false));
 
   if (listen) {
     listen("message_new", (event) => appendMessage(event.payload));

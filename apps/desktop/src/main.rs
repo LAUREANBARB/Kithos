@@ -13,6 +13,7 @@ fn main() {
             api::login,
             api::logout,
             api::me,
+            api::update_profile,
             api::guilds,
             api::list_messages,
             api::send_message,

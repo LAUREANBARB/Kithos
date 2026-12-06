@@ -3,7 +3,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use kithos_proto::{
     AuthResponse, Channel, Event, Guild, LoginRequest, Message, MessagePage, RegisterRequest,
-    SendMessageRequest, User, PROTOCOL_HEADER, PROTOCOL_VERSION,
+    SendMessageRequest, UpdateProfileRequest, User, PROTOCOL_HEADER, PROTOCOL_VERSION,
 };
 use serde::de::DeserializeOwned;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -163,6 +163,22 @@ pub async fn logout(state: State<'_, AppState>) -> Result<(), String> {
 #[tauri::command]
 pub async fn me(state: State<'_, AppState>) -> Result<User, String> {
     let response = state.authed(reqwest::Method::GET, "/me").await?.send().await.map_err(network_error)?;
+    decode(response).await
+}
+
+#[tauri::command]
+pub async fn update_profile(
+    state: State<'_, AppState>,
+    display_name: Option<String>,
+    bio: Option<String>,
+) -> Result<User, String> {
+    let response = state
+        .authed(reqwest::Method::PATCH, "/me")
+        .await?
+        .json(&UpdateProfileRequest { display_name, bio })
+        .send()
+        .await
+        .map_err(network_error)?;
     decode(response).await
 }
 
