@@ -406,17 +406,32 @@ async fn join_voice_inner(
         VOICE_STATE,
         VoiceState { channel_id: Some(channel_id), sharing: false, error: None },
     );
-    let _ = app.emit(VOICE_ROSTER, voice_roster(&room));
-
     let roster_app = app.clone();
     let mut events = events;
     tauri::async_runtime::spawn(async move {
-        while let Some(event) = events.recv().await {
-            if matches!(
-                event,
-                RoomEvent::ParticipantConnected(_) | RoomEvent::ParticipantDisconnected(_)
-            ) {
-                let _ = roster_app.emit(VOICE_ROSTER, voice_roster(&room));
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+        let mut last: Vec<VoiceMember> = Vec::new();
+
+        loop {
+            tokio::select! {
+                _ = ticker.tick() => {}
+                event = events.recv() => {
+                    if event.is_none() {
+                        break;
+                    }
+                }
+            }
+
+            let roster = voice_roster(&room);
+            let changed = roster.len() != last.len()
+                || roster
+                    .iter()
+                    .zip(last.iter())
+                    .any(|(now, before)| now.identity != before.identity || now.name != before.name);
+
+            if changed {
+                let _ = roster_app.emit(VOICE_ROSTER, roster.clone());
+                last = roster;
             }
         }
     });
@@ -456,6 +471,15 @@ pub async fn share_screen(app: AppHandle, state: State<'_, AppState>, mode: Stri
         VoiceState { channel_id: Some(channel_id), sharing: true, error: None },
     );
     Ok(())
+}
+
+#[tauri::command]
+pub async fn voice_members(state: State<'_, AppState>) -> Result<Vec<VoiceMember>, String> {
+    let guard = state.voice.lock().await;
+    Ok(match guard.as_ref() {
+        Some(session) => voice_roster(&session.room),
+        None => Vec::new(),
+    })
 }
 
 #[tauri::command]

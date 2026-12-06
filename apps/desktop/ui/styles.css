@@ -669,12 +669,6 @@ button.danger:hover {
   font-variant-numeric: tabular-nums;
 }
 
-.voice-roster {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .voice-member {
   display: flex;
   align-items: center;
@@ -693,4 +687,9 @@ button.danger:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.voice-member.in-voice {
+  padding: 2px 10px 2px 26px;
+  color: var(--muted);
 }

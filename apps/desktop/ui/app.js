@@ -314,6 +314,23 @@ async function renderSidebar() {
       }
     });
     body.append(row);
+
+    if (channel.kind === "voice" && state.voiceChannel === channel.id) {
+      const roster = state.voiceRoster.length
+        ? state.voiceRoster
+        : [
+            {
+              name: state.user.display_name || state.user.username,
+              is_self: true,
+            },
+          ];
+
+      for (const member of roster) {
+        const entry = voiceMemberRow(member);
+        entry.classList.add("in-voice");
+        body.append(entry);
+      }
+    }
   }
 }
 
@@ -568,38 +585,20 @@ async function signOut() {
   setAuthMode("login");
 }
 
-function renderVoiceRoster() {
-  const list = byId("voice-roster");
-  list.innerHTML = "";
+function voiceMemberRow(member) {
+  const row = document.createElement("div");
+  row.className = "voice-member";
 
-  for (const member of state.voiceRoster) {
-    const row = document.createElement("div");
-    row.className = "voice-member";
+  const avatar = document.createElement("span");
+  avatar.className = "avatar";
+  avatar.textContent = initials(member.name || "?");
 
-    const avatar = document.createElement("span");
-    avatar.className = "avatar";
-    avatar.textContent = initials(member.name || "?");
+  const name = document.createElement("span");
+  name.className = "name";
+  name.textContent = member.is_self ? `${member.name} (you)` : member.name;
 
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = member.is_self ? `${member.name} (you)` : member.name;
-
-    row.append(avatar, name);
-    list.append(row);
-  }
-
-  if (!state.voiceRoster.length) {
-    const avatar = document.createElement("span");
-    avatar.className = "avatar";
-    avatar.textContent = initials(state.user.display_name || state.user.username);
-    const name = document.createElement("span");
-    name.className = "name";
-    name.textContent = `${state.user.display_name || state.user.username} (you)`;
-    const row = document.createElement("div");
-    row.className = "voice-member";
-    row.append(avatar, name);
-    list.append(row);
-  }
+  row.append(avatar, name);
+  return row;
 }
 
 function updateVoiceTimer() {
@@ -625,7 +624,15 @@ function applyVoiceState(channelId, sharing) {
     const name = channel ? channel.name : "voice";
     byId("voice-title").textContent = name;
     byId("share-open").textContent = state.sharing ? "Stop sharing" : "Share screen";
-    renderVoiceRoster();
+
+    invoke("voice_members")
+      .then((members) => {
+        state.voiceRoster = members;
+        renderSidebar();
+      })
+      .catch(() => {});
+
+    renderSidebar();
 
     if (!state.voiceSince) {
       state.voiceSince = Date.now();
@@ -699,7 +706,7 @@ function wire() {
     listen("message_new", (event) => appendMessage(event.payload));
     listen("voice_roster", (event) => {
       state.voiceRoster = event.payload;
-      renderVoiceRoster();
+      renderSidebar();
     });
     listen("presence_changed", () => {
       if (state.view === "home") {
