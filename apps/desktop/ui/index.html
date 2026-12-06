@@ -37,9 +37,14 @@
     </section>
 
     <section id="app" class="app" hidden>
+      <nav class="rail">
+        <button id="home-button" class="rail-button home" type="button" title="Home">⌂</button>
+        <div id="rail-guilds" class="rail-guilds"></div>
+      </nav>
+
       <aside class="sidebar">
-        <div class="guild" id="guild-name">Kithos</div>
-        <nav id="channels" class="channels"></nav>
+        <div class="guild" id="sidebar-title">Home</div>
+        <div id="sidebar-body" class="sidebar-body"></div>
         <div class="account">
           <button id="account-name" class="account-name" type="button"></button>
           <button id="sign-out" class="ghost small" type="button">Sign out</button>
@@ -60,7 +65,7 @@
 
       <main class="main">
         <header class="channel-head">
-          <h2 id="channel-name">general</h2>
+          <h2 id="channel-name">Messages</h2>
           <span id="connection" class="connection">connected</span>
         </header>
 

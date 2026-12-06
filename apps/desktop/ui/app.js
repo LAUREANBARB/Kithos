@@ -4,11 +4,18 @@ const listen = tauri?.event?.listen;
 
 const state = {
   user: null,
+  guilds: [],
+  guild: null,
+  view: "home",
   channels: [],
+  dms: [],
+  users: [],
   channel: null,
+  channelTitle: "",
   messages: [],
   hasMore: false,
   voiceChannel: null,
+  picking: false,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -72,69 +79,188 @@ async function enterApp(user) {
   byId("app").hidden = false;
   byId("account-name").textContent = user.display_name || user.username;
 
-  const guilds = await invoke("guilds");
-  if (!guilds.length) {
-    byId("guild-name").textContent = "No server";
-    return;
-  }
-
-  state.channels = guilds[0].channels;
-  byId("guild-name").textContent = guilds[0].name;
-  renderChannels();
-
-  const firstText = state.channels.find((channel) => channel.kind === "text");
-  if (firstText) {
-    await openChannel(firstText);
-  }
+  state.guilds = await invoke("guilds");
+  state.dms = await invoke("dms");
+  renderRail();
+  await showHome();
 
   invoke("connect_events").catch(() => {
     byId("connection").textContent = "offline";
   });
 }
 
-function renderChannels() {
-  const list = byId("channels");
-  list.innerHTML = "";
+function initials(name) {
+  return name
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0].toUpperCase())
+    .join("");
+}
 
-  for (const channel of state.channels) {
+function renderRail() {
+  const home = byId("home-button");
+  home.classList.toggle("active", state.view === "home");
+
+  const rail = byId("rail-guilds");
+  rail.innerHTML = "";
+
+  for (const guild of state.guilds) {
     const button = document.createElement("button");
     button.type = "button";
-    button.className = "channel";
-    if (state.channel && state.channel.id === channel.id) {
+    button.className = "rail-button";
+    if (state.view === "guild" && state.guild && state.guild.id === guild.id) {
       button.classList.add("active");
     }
-    if (state.voiceChannel === channel.id) {
-      button.classList.add("active");
+    button.title = guild.name;
+    button.textContent = initials(guild.name);
+    button.addEventListener("click", () => showGuild(guild));
+    rail.append(button);
+  }
+}
+
+async function showHome() {
+  state.view = "home";
+  state.guild = null;
+  byId("sidebar-title").textContent = "Home";
+  renderRail();
+  await renderSidebar();
+  state.channel = null;
+  state.channelTitle = "";
+  byId("channel-name").textContent = "Direct messages";
+  byId("messages").innerHTML = "";
+  state.messages = [];
+  state.hasMore = false;
+  renderMessages();
+}
+
+async function showGuild(guild) {
+  state.view = "guild";
+  state.guild = guild;
+  state.channels = guild.channels;
+  state.picking = false;
+  byId("sidebar-title").textContent = guild.name;
+  renderRail();
+  await renderSidebar();
+
+  const firstText = state.channels.find((channel) => channel.kind === "text");
+  if (firstText) {
+    await openChannel(firstText);
+  }
+}
+
+async function renderSidebar() {
+  const body = byId("sidebar-body");
+  body.innerHTML = "";
+
+  if (state.view === "home") {
+    state.dms = await invoke("dms");
+    for (const dm of state.dms) {
+      body.append(sidebarRow(`@${dm.user.display_name}`, "", dm.id === state.channel?.id, () => openDm(dm)));
     }
 
-    const marker = document.createElement("span");
-    marker.className = "marker";
-    marker.textContent = channel.kind === "voice" ? "\u25B6" : "#";
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "channel add";
+    add.textContent = "+ New message";
+    add.addEventListener("click", togglePicker);
+    body.append(add);
 
-    const label = document.createElement("span");
-    label.textContent = channel.name;
+    if (state.picking) {
+      const list = document.createElement("div");
+      list.className = "picker";
+      for (const user of state.users) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "channel";
+        row.textContent = user.display_name;
+        row.addEventListener("click", () => startDm(user));
+        list.append(row);
+      }
+      body.append(list);
+    }
+    return;
+  }
 
-    button.append(marker, label);
-    button.addEventListener("click", () => {
+  for (const channel of state.channels) {
+    const active =
+      (state.channel && state.channel.id === channel.id) || state.voiceChannel === channel.id;
+    const row = sidebarRow(channel.name, channel.kind === "voice" ? "\u25B6" : "#", active, () => {
       if (channel.kind === "text") {
         openChannel(channel);
       } else {
         toggleVoice(channel);
       }
     });
-    list.append(button);
+    body.append(row);
   }
+}
+
+function sidebarRow(label, marker, active, onClick) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "channel";
+  if (active) {
+    button.classList.add("active");
+  }
+
+  const mark = document.createElement("span");
+  mark.className = "marker";
+  mark.textContent = marker;
+
+  const text = document.createElement("span");
+  text.textContent = label;
+
+  button.append(mark, text);
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+async function togglePicker() {
+  if (!state.picking) {
+    state.users = await invoke("users");
+  }
+  state.picking = !state.picking;
+  await renderSidebar();
+}
+
+async function startDm(user) {
+  try {
+    const dm = await invoke("create_dm", { userId: user.id });
+    state.picking = false;
+    state.dms = await invoke("dms");
+    await openDm(dm);
+  } catch (error) {
+    byId("connection").textContent = String(error);
+  }
+}
+
+async function openDm(dm) {
+  state.channel = { id: dm.id, kind: "dm" };
+  state.channelTitle = dm.user.display_name;
+  byId("channel-name").textContent = dm.user.display_name;
+  await renderSidebar();
+  await loadChannel();
 }
 
 async function openChannel(channel) {
   state.channel = channel;
+  state.channelTitle = channel.name;
+  byId("channel-name").textContent = channel.name;
+  await renderSidebar();
+  await loadChannel();
+}
+
+async function loadChannel() {
   state.messages = [];
   state.hasMore = false;
-  byId("channel-name").textContent = channel.name;
-  renderChannels();
   renderMessages();
 
-  const page = await invoke("list_messages", { channelId: channel.id, before: null, limit: 50 });
+  const page = await invoke("list_messages", {
+    channelId: state.channel.id,
+    before: null,
+    limit: 50,
+  });
   state.messages = page.messages;
   state.hasMore = page.has_more;
   renderMessages();
@@ -179,7 +305,7 @@ function renderMessages() {
   if (!state.messages.length) {
     const empty = document.createElement("p");
     empty.className = "empty";
-    empty.textContent = "No messages yet.";
+    empty.textContent = state.channel ? "No messages yet." : "Pick a conversation.";
     list.append(empty);
     return;
   }
@@ -301,6 +427,7 @@ async function signOut() {
   state.user = null;
   state.messages = [];
   state.channel = null;
+  state.guild = null;
   byId("app").hidden = true;
   byId("auth").hidden = false;
   setAuthMode("login");
@@ -308,7 +435,7 @@ async function signOut() {
 
 function applyVoiceState(channelId) {
   state.voiceChannel = channelId;
-  renderChannels();
+  renderSidebar();
   byId("connection").textContent = channelId ? "sharing screen" : "connected";
 }
 
@@ -326,6 +453,7 @@ function wire() {
   byId("account-name").addEventListener("click", () => toggleProfile());
   byId("profile-panel").addEventListener("submit", saveProfile);
   byId("profile-cancel").addEventListener("click", () => toggleProfile(false));
+  byId("home-button").addEventListener("click", showHome);
 
   if (listen) {
     listen("message_new", (event) => appendMessage(event.payload));

@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use kithos_proto::{
-    AuthResponse, Event, Guild, JoinRoom, LoginRequest, Message, MessagePage,
-    RegisterRequest, SendMessageRequest, UpdateProfileRequest, User, PROTOCOL_HEADER,
+    AuthResponse, CreateDmRequest, DmChannel, Event, Guild, JoinRoom, LoginRequest, Message,
+    MessagePage,
+    RegisterRequest, SendMessageRequest, UpdateProfileRequest, User, UserSummary, PROTOCOL_HEADER,
     PROTOCOL_VERSION,
 };
 use livekit::prelude::{Room, RoomEvent, RoomOptions};
@@ -206,6 +207,30 @@ pub async fn update_profile(
 #[tauri::command]
 pub async fn guilds(state: State<'_, AppState>) -> Result<Vec<Guild>, String> {
     let response = state.authed(reqwest::Method::GET, "/guilds").await?.send().await.map_err(network_error)?;
+    decode(response).await
+}
+
+#[tauri::command]
+pub async fn users(state: State<'_, AppState>) -> Result<Vec<UserSummary>, String> {
+    let response = state.authed(reqwest::Method::GET, "/users").await?.send().await.map_err(network_error)?;
+    decode(response).await
+}
+
+#[tauri::command]
+pub async fn dms(state: State<'_, AppState>) -> Result<Vec<DmChannel>, String> {
+    let response = state.authed(reqwest::Method::GET, "/dms").await?.send().await.map_err(network_error)?;
+    decode(response).await
+}
+
+#[tauri::command]
+pub async fn create_dm(state: State<'_, AppState>, user_id: i64) -> Result<DmChannel, String> {
+    let response = state
+        .authed(reqwest::Method::POST, "/dms")
+        .await?
+        .json(&CreateDmRequest { user_id })
+        .send()
+        .await
+        .map_err(network_error)?;
     decode(response).await
 }
 
