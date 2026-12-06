@@ -517,15 +517,18 @@ async function sendMessage(event) {
 }
 
 function fillProfile() {
-  byId("profile-name").value = state.user ? state.user.display_name : "";
+  const name = state.user ? state.user.display_name : "";
+  byId("profile-name").value = name;
   byId("profile-bio").value = state.user ? state.user.bio : "";
+  byId("settings-avatar").textContent = initials(name || "?");
+  byId("settings-name").textContent = name;
   byId("profile-error").hidden = true;
 }
 
-function toggleProfile(open) {
-  const panel = byId("profile-panel");
-  const showing = open ?? panel.hidden;
-  panel.hidden = !showing;
+function toggleSettings(open) {
+  const overlay = byId("settings-overlay");
+  const showing = open ?? overlay.hidden;
+  overlay.hidden = !showing;
   if (showing) {
     fillProfile();
     byId("profile-name").focus();
@@ -541,8 +544,8 @@ async function saveProfile(event) {
     const user = await invoke("update_profile", { displayName, bio });
     state.user = user;
     byId("account-name").textContent = user.display_name || user.username;
-  byId("user-avatar").textContent = initials(user.display_name || user.username);
-    toggleProfile(false);
+    byId("user-avatar").textContent = initials(user.display_name || user.username);
+    toggleSettings(false);
   } catch (error) {
     const node = byId("profile-error");
     node.textContent = String(error);
@@ -577,10 +580,20 @@ function wire() {
   );
   byId("composer").addEventListener("submit", sendMessage);
   byId("sign-out").addEventListener("click", signOut);
-  byId("settings").addEventListener("click", () => toggleProfile());
-  byId("user-avatar").addEventListener("click", () => toggleProfile());
-  byId("profile-panel").addEventListener("submit", saveProfile);
-  byId("profile-cancel").addEventListener("click", () => toggleProfile(false));
+  byId("settings").addEventListener("click", () => toggleSettings());
+  byId("user-avatar").addEventListener("click", () => toggleSettings());
+  byId("settings-panel").addEventListener("submit", saveProfile);
+  byId("profile-cancel").addEventListener("click", () => toggleSettings(false));
+  byId("settings-overlay").addEventListener("click", (event) => {
+    if (event.target === byId("settings-overlay")) {
+      toggleSettings(false);
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") {
+      toggleSettings(false);
+    }
+  });
   byId("home-button").addEventListener("click", showHome);
 
   if (listen) {

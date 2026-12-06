@@ -46,24 +46,6 @@
         <div class="guild" id="sidebar-title">Home</div>
         <div id="sidebar-body" class="sidebar-body"></div>
 
-        <div class="user-panel">
-          <span id="user-avatar" class="avatar"></span>
-          <span id="account-name" class="user-name"></span>
-          <button id="settings" class="icon-button" type="button" title="Settings">⚙</button>
-          <button id="sign-out" class="icon-button" type="button" title="Sign out">⏻</button>
-        </div>
-
-        <form id="profile-panel" class="profile-panel" hidden>
-          <label for="profile-name">Display name</label>
-          <input id="profile-name" maxlength="48" />
-          <label for="profile-bio">Bio</label>
-          <textarea id="profile-bio" rows="3" maxlength="500"></textarea>
-          <p id="profile-error" class="error" hidden></p>
-          <div class="profile-actions">
-            <button type="submit">Save</button>
-            <button id="profile-cancel" type="button" class="ghost">Cancel</button>
-          </div>
-        </form>
       </aside>
 
       <main class="main">
@@ -82,7 +64,39 @@
       </main>
 
       <aside id="members-panel" class="members"></aside>
+
+      <div class="user-panel">
+        <span id="user-avatar" class="avatar"></span>
+        <span id="account-name" class="user-name"></span>
+        <button id="settings" class="icon-button" type="button" title="Settings">⚙</button>
+      </div>
     </section>
+
+    <div id="settings-overlay" class="overlay" hidden>
+      <form id="settings-panel" class="settings-card">
+        <h2>Settings</h2>
+
+        <div class="settings-user">
+          <span id="settings-avatar" class="avatar"></span>
+          <span id="settings-name"></span>
+        </div>
+
+        <label for="profile-name">Display name</label>
+        <input id="profile-name" maxlength="48" />
+
+        <label for="profile-bio">Bio</label>
+        <textarea id="profile-bio" rows="3" maxlength="500"></textarea>
+
+        <p id="profile-error" class="error" hidden></p>
+
+        <div class="settings-actions">
+          <button type="submit">Save</button>
+          <button id="profile-cancel" type="button" class="ghost">Close</button>
+        </div>
+
+        <button id="sign-out" type="button" class="danger">Sign out</button>
+      </form>
+    </div>
 
     <script src="app.js"></script>
   </body>

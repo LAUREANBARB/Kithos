@@ -147,7 +147,33 @@ textarea {
 .app {
   display: grid;
   grid-template-columns: 64px 220px 1fr 240px;
+  grid-template-rows: 1fr auto;
   height: 100%;
+}
+
+.rail {
+  grid-column: 1;
+  grid-row: 1;
+}
+
+.sidebar {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.main {
+  grid-column: 3;
+  grid-row: 1 / span 2;
+}
+
+.members {
+  grid-column: 4;
+  grid-row: 1 / span 2;
+}
+
+.user-panel {
+  grid-column: 1 / span 2;
+  grid-row: 2;
 }
 
 .rail {
@@ -381,15 +407,15 @@ textarea {
 .user-panel {
   border-top: 1px solid var(--line);
   background: #050505;
-  padding: 8px 10px;
+  padding: 14px 12px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
 }
 
 .avatar {
-  width: 30px;
-  height: 30px;
+  width: 38px;
+  height: 38px;
   border-radius: 50%;
   background: #1b1b1b;
   color: var(--text);
@@ -503,4 +529,69 @@ textarea {
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
+}
+
+.overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 10;
+}
+
+.settings-card {
+  width: 380px;
+  background: #0a0a0a;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-card h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+.settings-user {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px;
+  background: #050505;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.settings-card label {
+  color: var(--muted);
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.settings-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.settings-actions button {
+  flex: 1;
+}
+
+button.danger {
+  margin-top: 14px;
+  background: transparent;
+  border: 1px solid #4a2020;
+  color: #ff8a8a;
+}
+
+button.danger:hover {
+  background: #1a0d0d;
 }
