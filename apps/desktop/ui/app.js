@@ -587,7 +587,7 @@ function applyVoiceState(channelId, sharing) {
 
 async function toggleShareMenu() {
   if (state.sharing) {
-    await invoke("leave_voice");
+    await invoke("stop_share");
     return;
   }
   const menu = byId("share-menu");

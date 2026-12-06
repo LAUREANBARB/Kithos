@@ -8,7 +8,7 @@ use kithos_proto::{
     PROTOCOL_HEADER,
     PROTOCOL_VERSION,
 };
-use livekit::prelude::{Room, RoomEvent, RoomOptions};
+use livekit::prelude::{Room, RoomEvent, RoomOptions, TrackSid};
 use serde::de::DeserializeOwned;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
@@ -41,14 +41,19 @@ pub struct VoiceState {
 pub struct VoiceSession {
     channel_id: i64,
     room: std::sync::Arc<Room>,
-    pump: Option<livekit_capture::pump::RunningPump>,
+    share: Option<Share>,
     _events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
+}
+
+pub struct Share {
+    pump: livekit_capture::pump::RunningPump,
+    sid: TrackSid,
 }
 
 impl Drop for VoiceSession {
     fn drop(&mut self) {
-        if let Some(pump) = &self.pump {
-            pump.stop();
+        if let Some(share) = &self.share {
+            share.pump.stop();
         }
     }
 }
@@ -337,6 +342,7 @@ pub fn dev_auto_join(app: &AppHandle) {
                     Ok(()) => eprintln!("dev join: sharing"),
                     Err(error) => eprintln!("dev share failed: {error}"),
                 }
+
             }
             Err(error) => eprintln!("dev join failed: {error}"),
         }
@@ -365,7 +371,7 @@ async fn join_voice_inner(
     *state.voice.lock().await = Some(VoiceSession {
         channel_id,
         room: std::sync::Arc::new(room),
-        pump: None,
+        share: None,
         _events: events,
     });
 
@@ -385,14 +391,15 @@ pub async fn share_screen(app: AppHandle, state: State<'_, AppState>, mode: Stri
     };
 
     let source = if mode == "window" { ShareSource::Window } else { ShareSource::Screen };
-    let pump = crate::voice::publish_screen(&room, source).await?;
+    let (pump, sid) = crate::voice::publish_screen(&room, source).await?;
 
     {
         let mut guard = state.voice.lock().await;
         match guard.as_mut() {
             Some(session) if session.channel_id == channel_id => {
-                if let Some(previous) = session.pump.replace(pump) {
-                    previous.stop();
+                if let Some(previous) = session.share.replace(Share { pump, sid }) {
+                    previous.pump.stop();
+                    let _ = room.local_participant().unpublish_track(&previous.sid).await;
                 }
             }
             _ => {
@@ -405,6 +412,29 @@ pub async fn share_screen(app: AppHandle, state: State<'_, AppState>, mode: Stri
     let _ = app.emit(
         VOICE_STATE,
         VoiceState { channel_id: Some(channel_id), sharing: true, error: None },
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn stop_share(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    let mut guard = state.voice.lock().await;
+    let Some(session) = guard.as_mut() else {
+        return Ok(());
+    };
+
+    let channel_id = session.channel_id;
+    let room = std::sync::Arc::clone(&session.room);
+
+    if let Some(share) = session.share.take() {
+        share.pump.stop();
+        let _ = room.local_participant().unpublish_track(&share.sid).await;
+    }
+    drop(guard);
+
+    let _ = app.emit(
+        VOICE_STATE,
+        VoiceState { channel_id: Some(channel_id), sharing: false, error: None },
     );
     Ok(())
 }

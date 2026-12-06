@@ -177,12 +177,13 @@ impl Drop for ScreenCapture {
     }
 }
 
-pub async fn publish_screen(room: &Room, source: ShareSource) -> Result<RunningPump, String> {
+pub async fn publish_screen(room: &Room, source: ShareSource) -> Result<(RunningPump, TrackSid), String> {
     let capture = ScreenCapture::open(source).await?;
     let pump = PixelVideoPump::new(capture);
     let track = LocalVideoTrack::create_video_track("screen", pump.rtc_source());
 
-    room.local_participant()
+    let publication = room
+        .local_participant()
         .publish_track(
             LocalTrack::Video(track),
             TrackPublishOptions {
@@ -196,5 +197,7 @@ pub async fn publish_screen(room: &Room, source: ShareSource) -> Result<RunningP
         .await
         .map_err(|e| format!("publishing the screen track: {e}"))?;
 
-    pump.spawn().map_err(|e| format!("spawning the frame pump: {e}"))
+    let sid = publication.sid();
+    let running = pump.spawn().map_err(|e| format!("spawning the frame pump: {e}"))?;
+    Ok((running, sid))
 }
