@@ -297,10 +297,16 @@ function messageNode(message) {
 
 function renderMessages() {
   const list = byId("messages");
-  const older = byId("load-older");
   list.innerHTML = "";
-  older.hidden = !state.hasMore;
-  list.append(older);
+
+  if (state.hasMore) {
+    const older = document.createElement("button");
+    older.type = "button";
+    older.className = "load-older ghost small";
+    older.textContent = "Load older messages";
+    older.addEventListener("click", loadOlder);
+    list.append(older);
+  }
 
   if (!state.messages.length) {
     const empty = document.createElement("p");
@@ -448,7 +454,6 @@ function wire() {
     setAuthMode(authMode() === "register" ? "login" : "register"),
   );
   byId("composer").addEventListener("submit", sendMessage);
-  byId("load-older").addEventListener("click", loadOlder);
   byId("sign-out").addEventListener("click", signOut);
   byId("account-name").addEventListener("click", () => toggleProfile());
   byId("profile-panel").addEventListener("submit", saveProfile);
