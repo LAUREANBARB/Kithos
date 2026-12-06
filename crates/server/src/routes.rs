@@ -11,13 +11,15 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use kithos_proto::{
     normalize_username, validate_username, Attachment, AuthResponse, Channel, ChannelKind, ErrorBody,
-    Event, Guild, LoginRequest, Message, MessagePage, RegisterRequest, SendMessageRequest,
+    Event, Guild, JoinRoom, LoginRequest, Message, MessagePage, RegisterRequest, SendMessageRequest,
     UpdateProfileRequest, UploadResponse, User, ATTACHMENTS_PER_MESSAGE, BIO_MAX, DISPLAY_NAME_MAX,
     MESSAGE_MAX, PAGE_DEFAULT, PAGE_MAX, PASSWORD_MIN, PROTOCOL_HEADER, PROTOCOL_VERSION,
     UPLOAD_MAX_BYTES,
 };
 use serde::Deserialize;
+use livekit_token::{AccessToken, VideoGrants};
 use sqlx::sqlite::SqlitePool;
+use std::time::Duration;
 use sqlx::{QueryBuilder, Row};
 use tokio::sync::broadcast;
 
@@ -41,10 +43,18 @@ const ALLOWED_MIME_TYPES: &[&str] = &[
 ];
 
 #[derive(Clone)]
+pub struct LiveKitConfig {
+    pub url: String,
+    pub key: String,
+    pub secret: String,
+}
+
+#[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
     pub events: broadcast::Sender<Event>,
     pub uploads: PathBuf,
+    pub livekit: Option<LiveKitConfig>,
 }
 
 impl AppState {
@@ -56,8 +66,12 @@ impl AppState {
     }
 
     pub fn with_uploads(pool: SqlitePool, uploads: PathBuf) -> Self {
+        Self::with_livekit(pool, uploads, livekit_from_env())
+    }
+
+    pub fn with_livekit(pool: SqlitePool, uploads: PathBuf, livekit: Option<LiveKitConfig>) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
-        Self { pool, events, uploads }
+        Self { pool, events, uploads, livekit }
     }
 }
 
@@ -70,6 +84,7 @@ pub fn app(state: AppState) -> Router {
         .route("/guilds", get(guilds))
         .route("/channels/{id}/messages", get(list_messages).post(post_message))
         .route("/channels/{id}/messages/search", get(search_messages))
+        .route("/channels/{id}/join", post(join_channel))
         .route(
             "/upload",
             post(upload).layer(DefaultBodyLimit::max(UPLOAD_MAX_BYTES + MULTIPART_OVERHEAD)),
@@ -661,6 +676,60 @@ fn safe_filename(name: &str) -> String {
 
 fn is_file_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+async fn join_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(channel_id): Path<i64>,
+) -> Result<Json<JoinRoom>, ApiError> {
+    let user = current_user(&state, &headers).await?;
+    require_membership(&state.pool, user.id, channel_id).await?;
+
+    if channel_kind(&state.pool, channel_id).await? != ChannelKind::Voice {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "not a voice channel"));
+    }
+
+    let config = state
+        .livekit
+        .as_ref()
+        .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "voice is not configured"))?;
+
+    let room = format!("channel-{channel_id}");
+    let token = AccessToken::with_api_key(&config.key, &config.secret)
+        .with_identity(&user.id.to_string())
+        .with_name(&user.display_name)
+        .with_ttl(Duration::from_secs(3600))
+        .with_grants(VideoGrants {
+            room_join: true,
+            room: room.clone(),
+            can_publish: Some(true),
+            can_subscribe: Some(true),
+            ..Default::default()
+        })
+        .to_jwt()
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not sign the join token"))?;
+
+    Ok(Json(JoinRoom { url: config.url.clone(), room, token }))
+}
+
+async fn channel_kind(pool: &SqlitePool, channel_id: i64) -> Result<ChannelKind, ApiError> {
+    let kind = sqlx::query_scalar::<_, String>("select kind from channels where id = ?")
+        .bind(channel_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such channel"))?;
+
+    Ok(if kind == "voice" { ChannelKind::Voice } else { ChannelKind::Text })
+}
+
+fn livekit_from_env() -> Option<LiveKitConfig> {
+    Some(LiveKitConfig {
+        url: std::env::var("KITHOS_LIVEKIT_URL").ok()?,
+        key: std::env::var("KITHOS_LIVEKIT_API_KEY").ok()?,
+        secret: std::env::var("KITHOS_LIVEKIT_API_SECRET").ok()?,
+    })
 }
 
 async fn events(

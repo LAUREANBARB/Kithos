@@ -2933,7 +2933,7 @@ dependencies = [
  "kithos-proto",
  "livekit",
  "livekit-capture",
- "livekit-token",
+ "livekit-token 0.4.0",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
@@ -2960,6 +2960,7 @@ dependencies = [
  "getrandom 0.3.4",
  "http-body-util",
  "kithos-proto",
+ "livekit-token 0.6.0",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3139,7 +3140,7 @@ dependencies = [
  "livekit-common",
  "livekit-data-stream",
  "livekit-datatrack",
- "livekit-protocol",
+ "livekit-protocol 0.8.2",
  "livekit-rpc",
  "livekit-signaling",
  "log",
@@ -3174,7 +3175,7 @@ version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "728a0e2cc2991a3392e2a1c9321b92f3f49d35f02ffc3e071ec75ea66fa9a5bc"
 dependencies = [
- "livekit-protocol",
+ "livekit-protocol 0.8.2",
 ]
 
 [[package]]
@@ -3190,7 +3191,7 @@ dependencies = [
  "from_variants",
  "futures-util",
  "livekit-common",
- "livekit-protocol",
+ "livekit-protocol 0.8.2",
  "log",
  "parking_lot",
  "prost",
@@ -3212,7 +3213,7 @@ dependencies = [
  "from_variants",
  "futures-core",
  "indexmap 2.14.2",
- "livekit-protocol",
+ "livekit-protocol 0.8.2",
  "log",
  "rand 0.9.5",
  "thiserror 2.0.21",
@@ -3251,6 +3252,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "livekit-protocol"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5ddcae133e0a7aa5b5ada8a08ad6be1964f343148513e132c0628fea63eebe2d"
+dependencies = [
+ "pbjson",
+ "pbjson-types",
+ "prost",
+ "serde",
+]
+
+[[package]]
 name = "livekit-region"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3267,7 +3280,7 @@ checksum = "64484e0a669d6b6f1ec1572caef775fcab5a67325f3cc41ebc255a86d9e309db"
 dependencies = [
  "livekit-common",
  "livekit-data-stream",
- "livekit-protocol",
+ "livekit-protocol 0.8.2",
  "log",
  "parking_lot",
  "semver",
@@ -3288,7 +3301,7 @@ dependencies = [
  "http",
  "livekit-common",
  "livekit-net",
- "livekit-protocol",
+ "livekit-protocol 0.8.2",
  "livekit-region",
  "log",
  "os_info",
@@ -3309,8 +3322,24 @@ checksum = "179d8858e2fa6c72126f04c72351490bac15d1d79443f0aff65102fefe74b945"
 dependencies = [
  "hmac 0.12.1",
  "jsonwebtoken",
- "livekit-protocol",
+ "livekit-protocol 0.8.2",
  "serde",
+ "sha2 0.10.9",
+ "signature",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "livekit-token"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c67514ffdfd1b33ff9fefdc52dfacbe421d84cee4ab8c10db757a27114c405ec"
+dependencies = [
+ "hmac 0.12.1",
+ "jsonwebtoken",
+ "livekit-protocol 0.10.0",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
  "signature",
  "thiserror 2.0.21",
@@ -4773,7 +4802,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

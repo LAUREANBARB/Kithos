@@ -20,7 +20,7 @@ pub async fn setup() -> (Router, SqlitePool) {
 pub async fn setup_with_uploads() -> (Router, SqlitePool, TempDir) {
     let dir = tempfile::tempdir().expect("temp dir");
     let pool = init_memory_db().await.expect("in-memory database");
-    let router = app(AppState::with_uploads(pool.clone(), dir.path().to_path_buf()));
+    let router = app(AppState::with_livekit(pool.clone(), dir.path().to_path_buf(), None));
     (router, pool, dir)
 }
 
@@ -66,6 +66,34 @@ pub async fn register(router: &Router, username: &str, password: &str) -> (Strin
         response["token"].as_str().expect("token").to_string(),
         response["user"]["id"].as_i64().expect("user id"),
     )
+}
+
+pub async fn setup_with_livekit() -> (Router, SqlitePool, tempfile::TempDir) {
+    let pool = init_memory_db().await.expect("in-memory database");
+    let dir = tempfile::tempdir().expect("temp dir");
+    let livekit = kithos_server::routes::LiveKitConfig {
+        url: "ws://127.0.0.1:7880".to_string(),
+        key: "devkey".to_string(),
+        secret: "secret".to_string(),
+    };
+    let router = app(AppState::with_livekit(
+        pool.clone(),
+        dir.path().to_path_buf(),
+        Some(livekit),
+    ));
+    (router, pool, dir)
+}
+
+pub async fn first_voice_channel(router: &Router, token: &str) -> i64 {
+    let (status, guilds) = call(router, "GET", "/guilds", Some(token), None).await;
+    assert_eq!(status, StatusCode::OK, "guild listing failed: {guilds}");
+    guilds[0]["channels"]
+        .as_array()
+        .expect("channels")
+        .iter()
+        .find(|channel| channel["kind"] == "voice")
+        .and_then(|channel| channel["id"].as_i64())
+        .expect("a voice channel")
 }
 
 pub async fn first_text_channel(router: &Router, token: &str) -> i64 {

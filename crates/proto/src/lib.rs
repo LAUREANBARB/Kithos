@@ -97,6 +97,13 @@ pub struct UpdateProfileRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoinRoom {
+    pub url: String,
+    pub room: String,
+    pub token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UploadResponse {
     pub id: i64,
     pub url: String,
