@@ -1,12 +1,13 @@
 #![allow(dead_code)]
 
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use kithos_server::{app, init_memory_db, AppState};
 use serde_json::Value;
 use sqlx::sqlite::SqlitePool;
+use tempfile::TempDir;
 use tower::ServiceExt;
 
 pub const PROTOCOL: &str = "1";
@@ -14,6 +15,13 @@ pub const PROTOCOL: &str = "1";
 pub async fn setup() -> (Router, SqlitePool) {
     let pool = init_memory_db().await.expect("in-memory database");
     (app(AppState::new(pool.clone())), pool)
+}
+
+pub async fn setup_with_uploads() -> (Router, SqlitePool, TempDir) {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let pool = init_memory_db().await.expect("in-memory database");
+    let router = app(AppState::with_uploads(pool.clone(), dir.path().to_path_buf()));
+    (router, pool, dir)
 }
 
 pub async fn call(
@@ -47,8 +55,7 @@ pub async fn call(
     (status, json)
 }
 
-pub async fn register(router: &Router, username: &str, password: &str) -> (String, i64) {
-    let body = serde_json::json!({
+pub async fn register(router: &Router, username: &str, password: &str) -> (String, i64) {    let body = serde_json::json!({
         "username": username,
         "display_name": "Test User",
         "password": password
@@ -71,4 +78,43 @@ pub async fn first_text_channel(router: &Router, token: &str) -> i64 {
         .find(|channel| channel["kind"] == "text")
         .and_then(|channel| channel["id"].as_i64())
         .expect("a text channel")
+}
+
+pub async fn upload(
+    router: &Router,
+    token: &str,
+    filename: &str,
+    mime: &str,
+    bytes: &[u8],
+) -> (StatusCode, Value) {
+    const BOUNDARY: &str = "kithos-test-boundary";
+    let mut body = format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {mime}\r\n\r\n"
+    )
+    .into_bytes();
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{BOUNDARY}--\r\n").as_bytes());
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/upload")
+        .header("x-kithos-protocol", PROTOCOL)
+        .header("authorization", format!("Bearer {token}"))
+        .header("content-type", format!("multipart/form-data; boundary={BOUNDARY}"))
+        .body(Body::from(body))
+        .unwrap();
+
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+pub async fn get_bytes(router: &Router, uri: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let request = Request::builder().uri(uri).body(Body::empty()).unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, headers, bytes.to_vec())
 }

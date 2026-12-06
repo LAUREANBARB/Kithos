@@ -150,6 +150,9 @@ async fn finish_login(app: &AppHandle, state: &State<'_, AppState>, auth: AuthRe
 
 #[tauri::command]
 pub async fn logout(state: State<'_, AppState>) -> Result<(), String> {
+    if let Ok(request) = state.authed(reqwest::Method::POST, "/auth/logout").await {
+        let _ = request.send().await;
+    }
     if let Some(handle) = state.events.lock().await.take() {
         handle.abort();
     }
@@ -202,7 +205,7 @@ pub async fn send_message(
     let response = state
         .authed(reqwest::Method::POST, &format!("/channels/{channel_id}/messages"))
         .await?
-        .json(&SendMessageRequest { body })
+        .json(&SendMessageRequest { body, attachment_ids: Vec::new() })
         .send()
         .await
         .map_err(network_error)?;

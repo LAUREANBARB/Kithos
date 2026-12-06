@@ -19,6 +19,10 @@ pub fn verify_password(password: &str, stored: &str) -> bool {
 }
 
 pub fn new_session_token() -> String {
+    random_token()
+}
+
+pub fn random_token() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("operating system random source");
     to_hex(&bytes)

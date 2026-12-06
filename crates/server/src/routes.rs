@@ -1,37 +1,63 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::ws::WebSocketUpgrade;
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use kithos_proto::{
-    normalize_username, validate_username, AuthResponse, Channel, ChannelKind, ErrorBody, Event,
-    Guild, LoginRequest, Message, MessagePage, RegisterRequest, SendMessageRequest, User,
-    DISPLAY_NAME_MAX, MESSAGE_MAX, PAGE_DEFAULT, PAGE_MAX, PASSWORD_MIN, PROTOCOL_HEADER,
-    PROTOCOL_VERSION,
+    normalize_username, validate_username, Attachment, AuthResponse, Channel, ChannelKind, ErrorBody,
+    Event, Guild, LoginRequest, Message, MessagePage, RegisterRequest, SendMessageRequest,
+    UpdateProfileRequest, UploadResponse, User, ATTACHMENTS_PER_MESSAGE, BIO_MAX, DISPLAY_NAME_MAX,
+    MESSAGE_MAX, PAGE_DEFAULT, PAGE_MAX, PASSWORD_MIN, PROTOCOL_HEADER, PROTOCOL_VERSION,
+    UPLOAD_MAX_BYTES,
 };
 use serde::Deserialize;
 use sqlx::sqlite::SqlitePool;
-use sqlx::Row;
+use sqlx::{QueryBuilder, Row};
 use tokio::sync::broadcast;
 
-use crate::auth::{hash_password, hash_token, new_session_token, verify_password, SESSION_TTL_SECONDS};
+use crate::auth::{
+    hash_password, hash_token, new_session_token, random_token, verify_password,
+    SESSION_TTL_SECONDS,
+};
 
 const EVENT_BUFFER: usize = 256;
+const MULTIPART_OVERHEAD: usize = 64 * 1024;
+const MAX_ATTACHMENT_NAME: usize = 120;
+const ALLOWED_MIME_TYPES: &[&str] = &[
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+    "application/zip",
+    "text/plain",
+    "video/mp4",
+];
 
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
     pub events: broadcast::Sender<Event>,
+    pub uploads: PathBuf,
 }
 
 impl AppState {
     pub fn new(pool: SqlitePool) -> Self {
+        let uploads = std::env::var("KITHOS_UPLOADS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("uploads"));
+        Self::with_uploads(pool, uploads)
+    }
+
+    pub fn with_uploads(pool: SqlitePool, uploads: PathBuf) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
-        Self { pool, events }
+        Self { pool, events, uploads }
     }
 }
 
@@ -39,13 +65,23 @@ pub fn app(state: AppState) -> Router {
     let api = Router::new()
         .route("/auth/register", post(register))
         .route("/auth/login", post(login))
-        .route("/me", get(me))
+        .route("/auth/logout", post(logout))
+        .route("/me", get(me).patch(update_me))
         .route("/guilds", get(guilds))
         .route("/channels/{id}/messages", get(list_messages).post(post_message))
+        .route("/channels/{id}/messages/search", get(search_messages))
+        .route(
+            "/upload",
+            post(upload).layer(DefaultBodyLimit::max(UPLOAD_MAX_BYTES + MULTIPART_OVERHEAD)),
+        )
         .route("/events", get(events))
         .route_layer(middleware::from_fn(require_protocol));
 
-    Router::new().route("/health", get(health)).merge(api).with_state(state)
+    Router::new()
+        .route("/health", get(health))
+        .route("/files/{token}", get(serve_file))
+        .merge(api)
+        .with_state(state)
 }
 
 pub struct ApiError {
@@ -177,8 +213,63 @@ async fn login(
     }))
 }
 
+async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<StatusCode, ApiError> {
+    let token = bearer_token(&headers)
+        .ok_or_else(|| ApiError::new(StatusCode::UNAUTHORIZED, "missing token"))?;
+
+    let deleted = sqlx::query("delete from sessions where token_hash = ? and expires_at > ?")
+        .bind(hash_token(token))
+        .bind(now_secs())
+        .execute(&state.pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not end session"))?
+        .rows_affected();
+
+    if deleted == 0 {
+        return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid or expired token"));
+    }
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<User>, ApiError> {
     Ok(Json(current_user(&state, &headers).await?))
+}
+
+async fn update_me(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<UpdateProfileRequest>,
+) -> Result<Json<User>, ApiError> {
+    let user = current_user(&state, &headers).await?;
+
+    let display_name = body.display_name.map(|name| name.trim().to_string());
+    if let Some(name) = &display_name
+        && (name.is_empty() || name.chars().count() > DISPLAY_NAME_MAX)
+    {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid display name"));
+    }
+
+    let bio = body.bio.map(|text| text.trim().to_string());
+    if let Some(text) = &bio
+        && text.chars().count() > BIO_MAX
+    {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "bio too long"));
+    }
+
+    sqlx::query("update users set display_name = coalesce(?, display_name), bio = coalesce(?, bio) where id = ?")
+        .bind(&display_name)
+        .bind(&bio)
+        .bind(user.id)
+        .execute(&state.pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not update profile"))?;
+
+    Ok(Json(User {
+        display_name: display_name.unwrap_or(user.display_name),
+        bio: bio.unwrap_or(user.bio),
+        ..user
+    }))
 }
 
 async fn guilds(
@@ -255,8 +346,56 @@ async fn list_messages(
     let has_more = rows.len() as i64 > limit;
     let mut messages: Vec<Message> = rows.into_iter().take(limit as usize).map(row_to_message).collect();
     messages.reverse();
+    load_attachments(&state.pool, &mut messages).await?;
 
     Ok(Json(MessagePage { messages, has_more }))
+}
+
+async fn search_messages(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(channel_id): Path<i64>,
+    Query(query): Query<SearchQuery>,
+) -> Result<Json<MessagePage>, ApiError> {
+    let user = current_user(&state, &headers).await?;
+    require_membership(&state.pool, user.id, channel_id).await?;
+
+    let expression = fts_expression(&query.q);
+    if expression.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "search query is empty"));
+    }
+
+    let limit = query.limit.unwrap_or(PAGE_DEFAULT).clamp(1, PAGE_MAX);
+    let rows = sqlx::query(
+        "select m.id, m.channel_id, m.author_id, m.body, m.created_at
+         from messages_fts join messages m on m.id = messages_fts.rowid
+         where messages_fts match ? and m.channel_id = ? order by m.id desc limit ?",
+    )
+    .bind(&expression)
+    .bind(channel_id)
+    .bind(limit)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "search failed"))?;
+
+    let mut messages: Vec<Message> = rows.into_iter().map(row_to_message).collect();
+    load_attachments(&state.pool, &mut messages).await?;
+
+    Ok(Json(MessagePage { messages, has_more: false }))
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchQuery {
+    q: String,
+    limit: Option<i64>,
+}
+
+fn fts_expression(input: &str) -> String {
+    input
+        .split_whitespace()
+        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 async fn post_message(
@@ -269,12 +408,27 @@ async fn post_message(
     require_membership(&state.pool, user.id, channel_id).await?;
 
     let text = body.body.trim().to_string();
-    if text.is_empty() {
+    let mut attachment_ids = body.attachment_ids;
+    let mut seen = HashSet::new();
+    attachment_ids.retain(|id| seen.insert(*id));
+
+    if attachment_ids.len() > ATTACHMENTS_PER_MESSAGE {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "too many attachments"));
+    }
+    if text.is_empty() && attachment_ids.is_empty() {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "message is empty"));
     }
     if text.chars().count() > MESSAGE_MAX {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "message too long"));
     }
+
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not store message"))?;
+
+    let attachments = claim_uploads(&mut tx, user.id, &attachment_ids).await?;
 
     let created_at = now_secs();
     let id = sqlx::query_scalar::<_, i64>(
@@ -285,14 +439,228 @@ async fn post_message(
     .bind(user.id)
     .bind(&text)
     .bind(created_at)
-    .fetch_one(&state.pool)
+    .fetch_one(&mut *tx)
     .await
     .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not store message"))?;
 
-    let message = Message { id, channel_id, author_id: user.id, body: text, created_at };
+    for attachment in &attachments {
+        sqlx::query("insert into attachments (message_id, upload_id) values (?, ?)")
+            .bind(id)
+            .bind(attachment.id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not store attachment"))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not store message"))?;
+
+    let message = Message { id, channel_id, author_id: user.id, body: text, created_at, attachments };
     let _ = state.events.send(Event::MessageNew(message.clone()));
 
     Ok(Json(message))
+}
+
+async fn claim_uploads(
+    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    user_id: i64,
+    ids: &[i64],
+) -> Result<Vec<Attachment>, ApiError> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut builder = QueryBuilder::new("select id, token, filename, mime, bytes from uploads where user_id = ");
+    builder.push_bind(user_id);
+    builder.push(" and id in (");
+    let mut separated = builder.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(")");
+
+    let rows = builder
+        .build()
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "upload lookup failed"))?;
+
+    if rows.len() != ids.len() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "unknown attachment"));
+    }
+
+    let mut by_id = HashMap::with_capacity(rows.len());
+    for row in rows {
+        let token: String = row.try_get("token").unwrap_or_default();
+        by_id.insert(
+            row.try_get::<i64, _>("id").unwrap_or_default(),
+            Attachment {
+                id: row.try_get("id").unwrap_or_default(),
+                filename: row.try_get("filename").unwrap_or_default(),
+                mime: row.try_get("mime").unwrap_or_default(),
+                bytes: row.try_get("bytes").unwrap_or_default(),
+                url: format!("/files/{token}"),
+            },
+        );
+    }
+
+    let mut builder = QueryBuilder::new("select upload_id from attachments where upload_id in (");
+    let mut separated = builder.separated(", ");
+    for id in ids {
+        separated.push_bind(id);
+    }
+    separated.push_unseparated(")");
+
+    let claimed = builder
+        .build()
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "attachment lookup failed"))?;
+
+    if !claimed.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "attachment already used"));
+    }
+
+    Ok(ids.iter().map(|id| by_id.remove(id).expect("validated above")).collect())
+}
+
+async fn upload(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    mut multipart: Multipart,
+) -> Result<Json<UploadResponse>, ApiError> {
+    let user = current_user(&state, &headers).await?;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(upload_error)?
+    {
+        if field.name() != Some("file") {
+            continue;
+        }
+
+        let filename = field.file_name().unwrap_or("file").to_string();
+        let mime = normalize_mime(field.content_type().unwrap_or(""));
+        if !ALLOWED_MIME_TYPES.contains(&mime.as_str()) {
+            return Err(ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "file type not allowed"));
+        }
+
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(upload_error)?;
+        if bytes.is_empty() {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "empty file"));
+        }
+        if bytes.len() > UPLOAD_MAX_BYTES {
+            return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "file too large"));
+        }
+
+        let token = random_token();
+        let path = state.uploads.join(&token);
+        tokio::fs::write(&path, &bytes)
+            .await
+            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not store file"))?;
+
+        let inserted = sqlx::query_scalar::<_, i64>(
+            "insert into uploads (user_id, token, filename, mime, bytes, created_at)
+             values (?, ?, ?, ?, ?, ?) returning id",
+        )
+        .bind(user.id)
+        .bind(&token)
+        .bind(safe_filename(&filename))
+        .bind(&mime)
+        .bind(bytes.len() as i64)
+        .bind(now_secs())
+        .fetch_one(&state.pool)
+        .await;
+
+        let id = match inserted {
+            Ok(id) => id,
+            Err(_) => {
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not store file"));
+            }
+        };
+
+        return Ok(Json(UploadResponse { id, url: format!("/files/{token}") }));
+    }
+
+    Err(ApiError::new(StatusCode::BAD_REQUEST, "upload has no file"))
+}
+
+async fn serve_file(
+    State(state): State<AppState>,
+    Path(token): Path<String>,
+) -> Result<Response, ApiError> {
+    if !is_file_token(&token) {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "not found"));
+    }
+
+    let row = sqlx::query("select filename, mime from uploads where token = ?")
+        .bind(&token)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    let Some(row) = row else {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "not found"));
+    };
+
+    let filename: String = row.try_get("filename").unwrap_or_default();
+    let mime: String = row.try_get("mime").unwrap_or_default();
+    let bytes = tokio::fs::read(state.uploads.join(&token))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "not found"))?;
+
+    let disposition = if mime.starts_with("image/") { "inline" } else { "attachment" };
+    Ok((
+        [
+            (header::CONTENT_TYPE, mime),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("{disposition}; filename=\"{}\"", safe_filename(&filename)),
+            ),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string()),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+fn upload_error(error: axum::extract::multipart::MultipartError) -> ApiError {
+    if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "file too large")
+    } else {
+        ApiError::new(StatusCode::BAD_REQUEST, "unreadable upload")
+    }
+}
+
+fn normalize_mime(value: &str) -> String {
+    value.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
+}
+
+fn safe_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_' | '(' | ')') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(MAX_ATTACHMENT_NAME)
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() { "file".to_string() } else { trimmed.to_string() }
+}
+
+fn is_file_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
 async fn events(
@@ -300,9 +668,65 @@ async fn events(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    current_user(&state, &headers).await?;
+    let user = current_user(&state, &headers).await?;
+    let visible = visible_channels(&state.pool, user.id).await?;
     let receiver = state.events.subscribe();
-    Ok(ws.on_upgrade(move |socket| crate::ws::run(socket, receiver)))
+    Ok(ws.on_upgrade(move |socket| crate::ws::run(socket, receiver, visible)))
+}
+
+async fn visible_channels(pool: &SqlitePool, user_id: i64) -> Result<HashSet<i64>, ApiError> {
+    let rows = sqlx::query_scalar::<_, i64>(
+        "select c.id from channels c join members m on m.guild_id = c.guild_id where m.user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    Ok(rows.into_iter().collect())
+}
+
+async fn load_attachments(pool: &SqlitePool, messages: &mut [Message]) -> Result<(), ApiError> {
+    if messages.is_empty() {
+        return Ok(());
+    }
+
+    let mut builder = QueryBuilder::new(
+        "select a.message_id, u.id, u.token, u.filename, u.mime, u.bytes
+         from attachments a join uploads u on u.id = a.upload_id where a.message_id in (",
+    );
+    let mut separated = builder.separated(", ");
+    for message in messages.iter() {
+        separated.push_bind(message.id);
+    }
+    separated.push_unseparated(") order by a.id");
+
+    let rows = builder
+        .build()
+        .fetch_all(pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "attachment lookup failed"))?;
+
+    let mut by_message: HashMap<i64, Vec<Attachment>> = HashMap::new();
+    for row in rows {
+        let token: String = row.try_get("token").unwrap_or_default();
+        by_message
+            .entry(row.try_get("message_id").unwrap_or_default())
+            .or_default()
+            .push(Attachment {
+                id: row.try_get("id").unwrap_or_default(),
+                filename: row.try_get("filename").unwrap_or_default(),
+                mime: row.try_get("mime").unwrap_or_default(),
+                bytes: row.try_get("bytes").unwrap_or_default(),
+                url: format!("/files/{token}"),
+            });
+    }
+
+    for message in messages.iter_mut() {
+        message.attachments = by_message.remove(&message.id).unwrap_or_default();
+    }
+
+    Ok(())
 }
 
 async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<User, ApiError> {
@@ -444,6 +868,7 @@ fn row_to_message(row: sqlx::sqlite::SqliteRow) -> Message {
         author_id: row.try_get("author_id").unwrap_or_default(),
         body: row.try_get("body").unwrap_or_default(),
         created_at: row.try_get("created_at").unwrap_or_default(),
+        attachments: Vec::new(),
     }
 }
 

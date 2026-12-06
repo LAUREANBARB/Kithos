@@ -8,6 +8,9 @@ pub const USERNAME_MAX: usize = 32;
 pub const PASSWORD_MIN: usize = 8;
 pub const DISPLAY_NAME_MAX: usize = 48;
 pub const MESSAGE_MAX: usize = 4000;
+pub const BIO_MAX: usize = 500;
+pub const ATTACHMENTS_PER_MESSAGE: usize = 10;
+pub const UPLOAD_MAX_BYTES: usize = 25 * 1024 * 1024;
 pub const PAGE_DEFAULT: i64 = 50;
 pub const PAGE_MAX: i64 = 100;
 
@@ -61,17 +64,42 @@ pub struct Guild {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Attachment {
+    pub id: i64,
+    pub filename: String,
+    pub mime: String,
+    pub bytes: i64,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: i64,
     pub channel_id: i64,
     pub author_id: i64,
     pub body: String,
     pub created_at: i64,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessageRequest {
     pub body: String,
+    #[serde(default)]
+    pub attachment_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateProfileRequest {
+    pub display_name: Option<String>,
+    pub bio: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadResponse {
+    pub id: i64,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

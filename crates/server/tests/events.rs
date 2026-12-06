@@ -71,3 +71,71 @@ async fn a_websocket_without_a_token_is_refused() {
     let result = tokio_tungstenite::connect_async(request).await;
     assert!(result.is_err(), "an unauthenticated socket must not be accepted");
 }
+
+#[tokio::test]
+async fn events_do_not_leak_across_guilds() {
+    let (router, pool) = setup().await;
+    let address = serve(router.clone()).await;
+
+    let (alice, _) = register(&router, "alice", "correct horse battery").await;
+    let (bob, bob_id) = register(&router, "bob", "correct horse battery").await;
+    let alice_channel = first_text_channel(&router, &alice).await;
+
+    let guild_id: i64 = sqlx::query_scalar("insert into guilds (name) values ('Elsewhere') returning id")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let foreign_channel: i64 = sqlx::query_scalar(
+        "insert into channels (guild_id, name, kind) values (?, 'secret', 'text') returning id",
+    )
+    .bind(guild_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query("insert into members (guild_id, user_id, role) values (?, ?, 'member')")
+        .bind(guild_id)
+        .bind(bob_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut request = format!("ws://{address}/events").into_client_request().expect("request");
+    request
+        .headers_mut()
+        .insert("x-kithos-protocol", "1".parse().expect("header"));
+    request
+        .headers_mut()
+        .insert("authorization", format!("Bearer {alice}").parse().expect("header"));
+    let (mut socket, _) = tokio_tungstenite::connect_async(request).await.expect("websocket connect");
+
+    let (status, _) = call(
+        &router,
+        "POST",
+        &format!("/channels/{foreign_channel}/messages"),
+        Some(&bob),
+        Some(serde_json::json!({ "body": "not for alice" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let leaked = tokio::time::timeout(Duration::from_millis(500), socket.next()).await;
+    assert!(leaked.is_err(), "alice received an event from a guild she is not in");
+
+    let (status, _) = call(
+        &router,
+        "POST",
+        &format!("/channels/{alice_channel}/messages"),
+        Some(&alice),
+        Some(serde_json::json!({ "body": "for alice" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("event timed out")
+        .expect("stream ended")
+        .expect("websocket error");
+    let event: serde_json::Value = serde_json::from_str(&frame.into_text().expect("text frame")).unwrap();
+    assert_eq!(event["data"]["body"], "for alice");
+}

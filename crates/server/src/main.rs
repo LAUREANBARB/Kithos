@@ -10,9 +10,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let address = std::env::var("KITHOS_ADDR").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
 
     let pool = init_db(&database).await?;
+    let state = AppState::new(pool);
+    tokio::fs::create_dir_all(&state.uploads).await?;
     let listener = TcpListener::bind(&address).await?;
 
     tracing::info!("listening on {address}");
-    axum::serve(listener, app(AppState::new(pool))).await?;
+    axum::serve(listener, app(state)).await?;
     Ok(())
 }

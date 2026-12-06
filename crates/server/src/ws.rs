@@ -1,17 +1,26 @@
+use std::collections::HashSet;
+
 use axum::extract::ws::{Message as WsMessage, WebSocket};
 use futures_util::{SinkExt, StreamExt};
 use kithos_proto::Event;
 use tokio::sync::broadcast;
 
-pub async fn run(socket: WebSocket, mut receiver: broadcast::Receiver<Event>) {
+pub async fn run(
+    socket: WebSocket,
+    mut receiver: broadcast::Receiver<Event>,
+    visible_channels: HashSet<i64>,
+) {
     let (mut sink, mut stream) = socket.split();
 
     loop {
         tokio::select! {
             event = receiver.recv() => {
                 match event {
-                    Ok(event) => {
-                        let Ok(text) = serde_json::to_string(&event) else {
+                    Ok(Event::MessageNew(message)) => {
+                        if !visible_channels.contains(&message.channel_id) {
+                            continue;
+                        }
+                        let Ok(text) = serde_json::to_string(&Event::MessageNew(message)) else {
                             continue;
                         };
                         if sink.send(WsMessage::Text(text.into())).await.is_err() {
