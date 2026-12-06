@@ -65,6 +65,23 @@
 
       <aside id="members-panel" class="members"></aside>
 
+      <div id="voice-panel" class="voice-panel" hidden>
+        <div class="voice-head">
+          <span id="voice-title" class="voice-title">Voice connected</span>
+          <button id="voice-leave" class="icon-button" type="button" title="Leave voice">⏻</button>
+        </div>
+        <button id="share-open" class="ghost small" type="button">Share screen</button>
+        <div id="share-menu" class="share-menu" hidden>
+          <button type="button" data-share="screen">Entire screen</button>
+          <button type="button" data-share="window">A window</button>
+          <label class="share-audio">
+            <input type="checkbox" disabled />
+            Include audio
+          </label>
+          <p class="empty-note">Audio capture is not implemented yet.</p>
+        </div>
+      </div>
+
       <div class="user-panel">
         <span id="user-avatar" class="avatar"></span>
         <span id="account-name" class="user-name"></span>

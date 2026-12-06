@@ -33,6 +33,7 @@ fn main() {
             api::send_message,
             api::connect_events,
             api::join_voice,
+            api::share_screen,
             api::leave_voice,
         ])
         .run(tauri::generate_context!())

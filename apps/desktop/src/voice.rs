@@ -6,6 +6,7 @@ use gst::prelude::*;
 use gstreamer as gst;
 use gstreamer_app::AppSink;
 use livekit::options::{TrackPublishOptions, VideoCodec, VideoEncoding};
+use crate::api::ShareSource;
 use livekit::prelude::*;
 use livekit::webrtc::video_frame::{BoxVideoFrame, I420Buffer, VideoFrame, VideoRotation};
 use livekit_capture::error::SourceError;
@@ -22,7 +23,7 @@ struct ScreenCapture {
 }
 
 impl ScreenCapture {
-    async fn open() -> Result<Self, String> {
+    async fn open(source: ShareSource) -> Result<Self, String> {
         gst::init().map_err(|e| format!("initialising GStreamer: {e}"))?;
 
         let screencast = Screencast::new()
@@ -37,7 +38,10 @@ impl ScreenCapture {
             .select_sources(
                 &session,
                 SelectSourcesOptions::default()
-                    .set_sources(SourceType::MONITOR)
+                    .set_sources(match source {
+                        ShareSource::Screen => SourceType::MONITOR,
+                        ShareSource::Window => SourceType::WINDOW,
+                    })
                     .set_multiple(false)
                     .set_cursor_mode(CursorMode::EMBEDDED),
             )
@@ -173,9 +177,9 @@ impl Drop for ScreenCapture {
     }
 }
 
-pub async fn publish_screen(room: &Room) -> Result<RunningPump, String> {
-    let source = ScreenCapture::open().await?;
-    let pump = PixelVideoPump::new(source);
+pub async fn publish_screen(room: &Room, source: ShareSource) -> Result<RunningPump, String> {
+    let capture = ScreenCapture::open(source).await?;
+    let pump = PixelVideoPump::new(capture);
     let track = LocalVideoTrack::create_video_track("screen", pump.rtc_source());
 
     room.local_participant()

@@ -15,6 +15,7 @@ const state = {
   messages: [],
   hasMore: false,
   voiceChannel: null,
+  sharing: false,
   picking: false,
   members: [],
 };
@@ -564,10 +565,42 @@ async function signOut() {
   setAuthMode("login");
 }
 
-function applyVoiceState(channelId) {
+function applyVoiceState(channelId, sharing) {
   state.voiceChannel = channelId;
+  state.sharing = Boolean(sharing);
+
+  const panel = byId("voice-panel");
+  panel.hidden = !channelId;
+
+  if (channelId) {
+    const channel = state.channels.find((entry) => entry.id === channelId);
+    const name = channel ? channel.name : "voice";
+    byId("voice-title").textContent = state.sharing ? `Sharing in ${name}` : `Voice in ${name}`;
+    byId("share-open").textContent = state.sharing ? "Stop sharing" : "Share screen";
+  } else {
+    byId("share-menu").hidden = true;
+  }
+
   renderSidebar();
-  byId("connection").textContent = channelId ? "sharing screen" : "connected";
+  byId("connection").textContent = state.sharing ? "sharing screen" : "connected";
+}
+
+async function toggleShareMenu() {
+  if (state.sharing) {
+    await invoke("leave_voice");
+    return;
+  }
+  const menu = byId("share-menu");
+  menu.hidden = !menu.hidden;
+}
+
+async function chooseShare(mode) {
+  byId("share-menu").hidden = true;
+  try {
+    await invoke("share_screen", { mode });
+  } catch (error) {
+    byId("connection").textContent = String(error);
+  }
 }
 
 function wire() {
@@ -595,6 +628,11 @@ function wire() {
     }
   });
   byId("home-button").addEventListener("click", showHome);
+  byId("voice-leave").addEventListener("click", () => invoke("leave_voice"));
+  byId("share-open").addEventListener("click", toggleShareMenu);
+  for (const button of byId("share-menu").querySelectorAll("button[data-share]")) {
+    button.addEventListener("click", () => chooseShare(button.dataset.share));
+  }
 
   if (listen) {
     listen("message_new", (event) => appendMessage(event.payload));
@@ -606,7 +644,7 @@ function wire() {
       }
     });
     listen("voice_state", (event) => {
-      applyVoiceState(event.payload.channel_id);
+      applyVoiceState(event.payload.channel_id, event.payload.sharing);
       if (event.payload.error) {
         byId("connection").textContent = event.payload.error;
       }

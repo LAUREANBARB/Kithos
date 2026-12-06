@@ -17,6 +17,12 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 pub const MESSAGE_NEW: &str = "message_new";
 pub const VOICE_STATE: &str = "voice_state";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ShareSource {
+    Screen,
+    Window,
+}
 pub const PRESENCE_CHANGED: &str = "presence_changed";
 
 #[derive(Clone, serde::Serialize)]
@@ -28,18 +34,22 @@ pub struct PresenceChange {
 #[derive(Clone, serde::Serialize)]
 pub struct VoiceState {
     pub channel_id: Option<i64>,
+    pub sharing: bool,
     pub error: Option<String>,
 }
 
 pub struct VoiceSession {
-    room: Room,
-    pump: livekit_capture::pump::RunningPump,
+    channel_id: i64,
+    room: std::sync::Arc<Room>,
+    pump: Option<livekit_capture::pump::RunningPump>,
     _events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
 }
 
 impl Drop for VoiceSession {
     fn drop(&mut self) {
-        self.pump.stop();
+        if let Some(pump) = &self.pump {
+            pump.stop();
+        }
     }
 }
 
@@ -321,7 +331,13 @@ pub fn dev_auto_join(app: &AppHandle) {
     tauri::async_runtime::spawn(async move {
         let state = handle.state::<AppState>();
         match join_voice_inner(&handle, &state, channel_id).await {
-            Ok(()) => eprintln!("dev join: sharing channel {channel_id}"),
+            Ok(()) => {
+                eprintln!("dev join: joined channel {channel_id}");
+                match share_screen(handle.clone(), state.clone(), "screen".to_string()).await {
+                    Ok(()) => eprintln!("dev join: sharing"),
+                    Err(error) => eprintln!("dev share failed: {error}"),
+                }
+            }
             Err(error) => eprintln!("dev join failed: {error}"),
         }
     });
@@ -346,18 +362,60 @@ async fn join_voice_inner(
         .await
         .map_err(|e| format!("cannot join the voice room: {e}"))?;
 
-    let pump = crate::voice::publish_screen(&room).await?;
+    *state.voice.lock().await = Some(VoiceSession {
+        channel_id,
+        room: std::sync::Arc::new(room),
+        pump: None,
+        _events: events,
+    });
 
-    *state.voice.lock().await = Some(VoiceSession { room, pump, _events: events });
+    let _ = app.emit(
+        VOICE_STATE,
+        VoiceState { channel_id: Some(channel_id), sharing: false, error: None },
+    );
+    Ok(())
+}
 
-    let _ = app.emit(VOICE_STATE, VoiceState { channel_id: Some(channel_id), error: None });
+#[tauri::command]
+pub async fn share_screen(app: AppHandle, state: State<'_, AppState>, mode: String) -> Result<(), String> {
+    let (room, channel_id) = {
+        let guard = state.voice.lock().await;
+        let session = guard.as_ref().ok_or("join a voice channel first")?;
+        (std::sync::Arc::clone(&session.room), session.channel_id)
+    };
+
+    let source = if mode == "window" { ShareSource::Window } else { ShareSource::Screen };
+    let pump = crate::voice::publish_screen(&room, source).await?;
+
+    {
+        let mut guard = state.voice.lock().await;
+        match guard.as_mut() {
+            Some(session) if session.channel_id == channel_id => {
+                if let Some(previous) = session.pump.replace(pump) {
+                    previous.stop();
+                }
+            }
+            _ => {
+                pump.stop();
+                return Err("voice session ended before sharing started".to_string());
+            }
+        }
+    }
+
+    let _ = app.emit(
+        VOICE_STATE,
+        VoiceState { channel_id: Some(channel_id), sharing: true, error: None },
+    );
     Ok(())
 }
 
 #[tauri::command]
 pub async fn leave_voice(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
     stop_voice(&state).await;
-    let _ = app.emit(VOICE_STATE, VoiceState { channel_id: None, error: None });
+    let _ = app.emit(
+        VOICE_STATE,
+        VoiceState { channel_id: None, sharing: false, error: None },
+    );
     Ok(())
 }
 

@@ -147,7 +147,7 @@ textarea {
 .app {
   display: grid;
   grid-template-columns: 64px 220px 1fr 240px;
-  grid-template-rows: 1fr auto;
+  grid-template-rows: 1fr auto auto;
   height: 100%;
 }
 
@@ -163,17 +163,78 @@ textarea {
 
 .main {
   grid-column: 3;
-  grid-row: 1 / span 2;
+  grid-row: 1 / -1;
 }
 
 .members {
   grid-column: 4;
-  grid-row: 1 / span 2;
+  grid-row: 1 / -1;
+}
+
+.voice-panel {
+  grid-column: 1 / span 2;
+  grid-row: 2;
+  background: #050505;
+  border-top: 1px solid var(--line);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.voice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.voice-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--online);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.share-menu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px;
+  background: #0a0a0a;
+}
+
+.share-menu button {
+  background: transparent;
+  border: 0;
+  color: var(--text);
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-weight: 500;
+  font-size: 13px;
+}
+
+.share-menu button:hover {
+  background: var(--bg-hover);
+}
+
+.share-audio {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  padding: 4px 8px;
 }
 
 .user-panel {
   grid-column: 1 / span 2;
-  grid-row: 2;
+  grid-row: 3;
 }
 
 .rail {
@@ -407,15 +468,15 @@ textarea {
 .user-panel {
   border-top: 1px solid var(--line);
   background: #050505;
-  padding: 14px 12px;
+  padding: 11px 12px;
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
 .avatar {
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
   background: #1b1b1b;
   color: var(--text);
