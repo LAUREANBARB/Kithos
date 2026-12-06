@@ -51,7 +51,10 @@
       <main class="main">
         <header class="channel-head">
           <h2 id="channel-name">Messages</h2>
-          <span id="connection" class="connection">connected</span>
+          <div class="head-actions">
+            <span id="connection" class="connection">connected</span>
+            <button id="panel-toggle" class="icon-button" type="button" title="Members">☰</button>
+          </div>
         </header>
 
         <div id="messages" class="messages"></div>
@@ -100,6 +103,20 @@
           <span id="settings-name"></span>
         </div>
 
+        <label>Avatar</label>
+        <div class="image-row">
+          <span id="settings-avatar-preview" class="avatar"></span>
+          <input id="avatar-file" type="file" accept="image/*" hidden />
+          <button id="avatar-pick" type="button" class="ghost small">Choose image</button>
+        </div>
+
+        <label>Banner</label>
+        <div class="image-row">
+          <span id="settings-banner-preview" class="settings-banner"></span>
+          <input id="banner-file" type="file" accept="image/*" hidden />
+          <button id="banner-pick" type="button" class="ghost small">Choose image</button>
+        </div>
+
         <label for="profile-name">Display name</label>
         <input id="profile-name" maxlength="48" />
 
@@ -115,6 +132,20 @@
 
         <button id="sign-out" type="button" class="danger">Sign out</button>
       </form>
+    </div>
+
+    <div id="profile-overlay" class="overlay" hidden>
+      <div class="profile-card">
+        <div id="profile-banner" class="profile-banner"></div>
+        <div class="profile-card-body">
+          <span id="profile-avatar" class="avatar large"></span>
+          <h2 id="profile-display"></h2>
+          <p id="profile-username" class="profile-username"></p>
+          <p id="profile-bio" class="profile-bio"></p>
+          <div id="profile-roles" class="profile-roles"></div>
+          <button id="profile-close" type="button" class="ghost small">Close</button>
+        </div>
+      </div>
     </div>
 
     <script src="app.js"></script>

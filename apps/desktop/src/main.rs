@@ -35,6 +35,9 @@ fn main() {
             api::join_voice,
             api::share_screen,
             api::voice_occupancy,
+            api::server_base,
+            api::upload_bytes,
+            api::hide_dm,
             api::stop_share,
             api::leave_voice,
         ])

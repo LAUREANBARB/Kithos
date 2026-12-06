@@ -21,6 +21,11 @@ const state = {
   voiceTimer: null,
   picking: false,
   members: [],
+  serverBase: "",
+  panelHidden: false,
+  pendingAvatar: null,
+  pendingBanner: null,
+  userIndex: new Map(),
 };
 
 const byId = (id) => document.getElementById(id);
@@ -78,12 +83,95 @@ async function authenticate() {
   }
 }
 
+function mediaUrl(path) {
+  if (!path) {
+    return null;
+  }
+  return path.startsWith("/") ? `${state.serverBase}${path}` : path;
+}
+
+function avatarHtml(node, user) {
+  node.textContent = "";
+  const url = mediaUrl(user && user.avatar_url);
+  if (url) {
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = "";
+    node.append(img);
+    return;
+  }
+  node.textContent = initials((user && (user.display_name || user.username)) || "?");
+}
+
+function avatarEl(user, className) {
+  const node = document.createElement("span");
+  node.className = className || "avatar";
+  avatarHtml(node, user);
+  return node;
+}
+
+function rebuildUserIndex() {
+  state.userIndex = new Map();
+  if (state.user) {
+    state.userIndex.set(state.user.id, state.user);
+  }
+  for (const user of state.users) {
+    state.userIndex.set(user.id, user);
+  }
+  for (const member of state.members) {
+    state.userIndex.set(member.user.id, member.user);
+  }
+  for (const dm of state.dms) {
+    state.userIndex.set(dm.user.id, dm.user);
+  }
+}
+
+function applyPanelVisibility() {
+  const app = byId("app");
+  const hidden = state.panelHidden || app.clientWidth < 1200;
+  app.classList.toggle("panel-hidden", hidden);
+}
+
+function openProfile(user) {
+  if (!user) {
+    return;
+  }
+
+  byId("profile-display").textContent = user.display_name || user.username;
+  byId("profile-username").textContent = `@${user.username}`;
+  byId("profile-bio").textContent = user.bio || "";
+  avatarHtml(byId("profile-avatar"), user);
+
+  const banner = byId("profile-banner");
+  banner.innerHTML = "";
+  const bannerUrl = mediaUrl(user.banner_url);
+  if (bannerUrl) {
+    const img = document.createElement("img");
+    img.src = bannerUrl;
+    banner.append(img);
+  }
+
+  const roles = byId("profile-roles");
+  roles.innerHTML = "";
+  const member = state.members.find((entry) => entry.user.id === user.id);
+  if (member && member.role !== "member") {
+    const tag = document.createElement("span");
+    tag.className = "role-tag";
+    tag.textContent = member.role;
+    roles.append(tag);
+  }
+
+  byId("profile-overlay").hidden = false;
+}
+
 async function enterApp(user) {
   state.user = user;
   byId("auth").hidden = true;
   byId("app").hidden = false;
   byId("account-name").textContent = user.display_name || user.username;
-  byId("user-avatar").textContent = initials(user.display_name || user.username);
+  avatarHtml(byId("user-avatar"), user);
+  state.serverBase = await invoke("server_base");
+  applyPanelVisibility();
 
   state.guilds = await invoke("guilds");
   state.dms = await invoke("dms");
@@ -170,26 +258,23 @@ async function renderHomeUsers() {
   }
 
   for (const user of online) {
-    list.append(memberRow(user.display_name, true));
+    list.append(memberRow(user));
   }
 }
 
-function memberRow(name, online, role) {
+function memberRow(user, role) {
   const row = document.createElement("div");
   row.className = "member";
+  row.style.cursor = "pointer";
 
   const dot = document.createElement("span");
-  dot.className = online ? "dot online" : "dot";
-
-  const avatar = document.createElement("span");
-  avatar.className = "avatar";
-  avatar.textContent = initials(name);
+  dot.className = user.online ? "dot online" : "dot";
 
   const label = document.createElement("span");
   label.className = "name";
-  label.textContent = name;
+  label.textContent = user.display_name || user.username;
 
-  row.append(dot, avatar, label);
+  row.append(dot, avatarEl(user), label);
 
   if (role && role !== "member") {
     const tag = document.createElement("span");
@@ -198,6 +283,7 @@ function memberRow(name, online, role) {
     row.append(tag);
   }
 
+  row.addEventListener("click", () => openProfile(user));
   return row;
 }
 
@@ -226,6 +312,7 @@ async function renderMembersPanel() {
 
   if (state.view === "guild" && state.guild) {
     state.members = await invoke("guild_members", { guildId: state.guild.id });
+    rebuildUserIndex();
     const admins = state.members.filter((member) => member.role === "admin");
     const rest = state.members.filter((member) => member.role !== "admin");
 
@@ -233,14 +320,14 @@ async function renderMembersPanel() {
       panel.append(
         panelSection(
           "Admin",
-          admins.map((member) => memberRow(member.user.display_name, member.user.online, "admin")),
+          admins.map((member) => memberRow(member.user, "admin")),
         ),
       );
     }
     panel.append(
       panelSection(
         "Members",
-        rest.map((member) => memberRow(member.user.display_name, member.user.online)),
+        rest.map((member) => memberRow(member.user)),
       ),
     );
     return;
@@ -248,9 +335,9 @@ async function renderMembersPanel() {
 
   if (state.channel && state.channel.kind === "dm") {
     const dm = state.dms.find((entry) => entry.id === state.channel.id);
-    const rows = [memberRow(state.user.display_name || state.user.username, true)];
+    const rows = [memberRow(state.user)];
     if (dm) {
-      rows.push(memberRow(dm.user.display_name, dm.user.online));
+      rows.push(memberRow(dm.user));
     }
     panel.append(panelSection("Members", rows));
   }
@@ -275,11 +362,12 @@ async function showGuild(guild) {
 async function renderSidebar() {
   const body = byId("sidebar-body");
   body.innerHTML = "";
+  rebuildUserIndex();
 
   if (state.view === "home") {
     state.dms = await invoke("dms");
     for (const dm of state.dms) {
-      body.append(sidebarRow(`@${dm.user.display_name}`, "", dm.id === state.channel?.id, () => openDm(dm)));
+      body.append(dmRow(dm));
     }
 
     const add = document.createElement("button");
@@ -322,13 +410,54 @@ async function renderSidebar() {
       for (const user of occupied ? occupied.users : []) {
         const entry = voiceMemberRow({
           name: user.display_name || user.username,
-          is_self: user.id === state.user.id,
+          avatar_url: user.avatar_url,
         });
         entry.classList.add("in-voice");
         body.append(entry);
       }
     }
   }
+}
+
+function dmRow(dm) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "channel dm-row";
+  if (state.channel && state.channel.id === dm.id) {
+    button.classList.add("active");
+  }
+
+  button.append(avatarEl(dm.user));
+  const text = document.createElement("span");
+  text.className = "dm-name";
+  text.textContent = dm.user.display_name || dm.user.username;
+  button.append(text);
+
+  const remove = document.createElement("button");
+  remove.type = "button";
+  remove.className = "dm-remove";
+  remove.title = "Remove conversation";
+  remove.textContent = "\u00D7";
+  remove.addEventListener("click", async (event) => {
+    event.stopPropagation();
+    await invoke("hide_dm", { channelId: dm.id });
+    if (state.channel && state.channel.id === dm.id) {
+      state.channel = null;
+      state.messages = [];
+      byId("channel-name").textContent = "Home";
+      renderMessages();
+    }
+    await renderSidebar();
+  });
+  button.append(remove);
+
+  button.addEventListener("click", () => openDm(dm));
+  button.addEventListener("contextmenu", (event) => {
+    event.preventDefault();
+    openProfile(dm.user);
+  });
+
+  return button;
 }
 
 function sidebarRow(label, marker, active, onClick) {
@@ -407,16 +536,30 @@ async function loadChannel() {
 }
 
 function messageNode(message) {
+  const author = state.userIndex.get(message.author_id) || {
+    id: message.author_id,
+    username: `user ${message.author_id}`,
+    display_name: `user ${message.author_id}`,
+  };
+
   const wrapper = document.createElement("div");
-  wrapper.className = "message";
+  wrapper.className = "message-row";
   wrapper.dataset.id = String(message.id);
+
+  const avatar = avatarEl(author);
+  avatar.addEventListener("click", () => openProfile(author));
+
+  const content = document.createElement("div");
+  content.className = "message";
 
   const head = document.createElement("div");
   head.className = "message-head";
 
-  const author = document.createElement("span");
-  author.className = "author";
-  author.textContent = state.user && message.author_id === state.user.id ? "you" : `user ${message.author_id}`;
+  const authorName = document.createElement("span");
+  authorName.className = "author";
+  authorName.textContent = state.user && message.author_id === state.user.id
+    ? "you"
+    : author.display_name || author.username;
 
   const time = document.createElement("span");
   time.className = "time";
@@ -429,8 +572,9 @@ function messageNode(message) {
   body.className = "body";
   body.textContent = message.body;
 
-  head.append(author, time);
-  wrapper.append(head, body);
+  head.append(authorName, time);
+  content.append(head, body);
+  wrapper.append(avatar, content);
   return wrapper;
 }
 
@@ -541,6 +685,17 @@ function fillProfile() {
   byId("settings-avatar").textContent = initials(name || "?");
   byId("settings-name").textContent = name;
   byId("profile-error").hidden = true;
+  state.pendingAvatar = null;
+  state.pendingBanner = null;
+  avatarHtml(byId("settings-avatar-preview"), state.user || {});
+  const banner = byId("settings-banner-preview");
+  banner.innerHTML = "";
+  const url = mediaUrl(state.user && state.user.banner_url);
+  if (url) {
+    const img = document.createElement("img");
+    img.src = url;
+    banner.append(img);
+  }
 }
 
 function toggleSettings(open) {
@@ -553,16 +708,50 @@ function toggleSettings(open) {
   }
 }
 
+async function uploadImage(file) {
+  const buffer = await file.arrayBuffer();
+  const bytes = Array.from(new Uint8Array(buffer));
+  return invoke("upload_bytes", {
+    filename: file.name,
+    mime: file.type || "application/octet-stream",
+    bytes,
+  });
+}
+
+async function pickImage(inputId, previewId, slot) {
+  const file = byId(inputId).files && byId(inputId).files[0];
+  if (!file) {
+    return;
+  }
+
+  try {
+    const uploaded = await uploadImage(file);
+    state[slot] = uploaded.url;
+    avatarHtml(byId(previewId), { avatar_url: uploaded.url });
+  } catch (error) {
+    const node = byId("profile-error");
+    node.textContent = String(error);
+    node.hidden = false;
+  }
+}
+
 async function saveProfile(event) {
   event.preventDefault();
   const displayName = byId("profile-name").value.trim();
   const bio = byId("profile-bio").value.trim();
 
   try {
-    const user = await invoke("update_profile", { displayName, bio });
+    const user = await invoke("update_profile", {
+      displayName,
+      bio,
+      avatar: state.pendingAvatar,
+      banner: state.pendingBanner,
+    });
     state.user = user;
+    state.pendingAvatar = null;
+    state.pendingBanner = null;
     byId("account-name").textContent = user.display_name || user.username;
-    byId("user-avatar").textContent = initials(user.display_name || user.username);
+    avatarHtml(byId("user-avatar"), user);
     toggleSettings(false);
   } catch (error) {
     const node = byId("profile-error");
@@ -595,15 +784,11 @@ function voiceMemberRow(member) {
   const row = document.createElement("div");
   row.className = "voice-member";
 
-  const avatar = document.createElement("span");
-  avatar.className = "avatar";
-  avatar.textContent = initials(member.name || "?");
-
   const name = document.createElement("span");
   name.className = "name";
-  name.textContent = member.is_self ? `${member.name} (you)` : member.name;
+  name.textContent = member.name;
 
-  row.append(avatar, name);
+  row.append(avatarEl(member), name);
   return row;
 }
 
@@ -692,11 +877,36 @@ function wire() {
   document.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       toggleSettings(false);
+      byId("profile-overlay").hidden = true;
     }
   });
   byId("home-button").addEventListener("click", showHome);
   byId("voice-leave").addEventListener("click", () => invoke("leave_voice"));
   byId("share-open").addEventListener("click", toggleShareMenu);
+  byId("panel-toggle").addEventListener("click", () => {
+    state.panelHidden = !state.panelHidden;
+    applyPanelVisibility();
+  });
+  byId("profile-close").addEventListener("click", () => {
+    byId("profile-overlay").hidden = true;
+  });
+  byId("profile-overlay").addEventListener("click", (event) => {
+    if (event.target === byId("profile-overlay")) {
+      byId("profile-overlay").hidden = true;
+    }
+  });
+  byId("avatar-pick").addEventListener("click", () => byId("avatar-file").click());
+  byId("banner-pick").addEventListener("click", () => byId("banner-file").click());
+  byId("avatar-file").addEventListener("change", () =>
+    pickImage("avatar-file", "settings-avatar-preview", "pendingAvatar"),
+  );
+  byId("banner-file").addEventListener("change", () =>
+    pickImage("banner-file", "settings-banner-preview", "pendingBanner"),
+  );
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => applyPanelVisibility()).observe(byId("app"));
+  }
+  window.addEventListener("resize", applyPanelVisibility);
   for (const button of byId("share-menu").querySelectorAll("button[data-share]")) {
     button.addEventListener("click", () => chooseShare(button.dataset.share));
   }

@@ -4,7 +4,7 @@ use futures_util::{SinkExt, StreamExt};
 use kithos_proto::{
     AuthResponse, CreateDmRequest, DmChannel, Event, Guild, JoinRoom, LoginRequest, Member, Message,
     MessagePage, RegisterRequest, SendMessageRequest, UpdateProfileRequest, User, UserSummary,
-    VoiceOccupancy, PROTOCOL_HEADER, PROTOCOL_VERSION,
+    UploadResponse, VoiceOccupancy, PROTOCOL_HEADER, PROTOCOL_VERSION,
 };
 use livekit::prelude::{Room, RoomEvent, RoomOptions, TrackSid};
 use serde::de::DeserializeOwned;
@@ -216,11 +216,13 @@ pub async fn update_profile(
     state: State<'_, AppState>,
     display_name: Option<String>,
     bio: Option<String>,
+    avatar: Option<String>,
+    banner: Option<String>,
 ) -> Result<User, String> {
     let response = state
         .authed(reqwest::Method::PATCH, "/me")
         .await?
-        .json(&UpdateProfileRequest { display_name, bio })
+        .json(&UpdateProfileRequest { display_name, bio, avatar, banner })
         .send()
         .await
         .map_err(network_error)?;
@@ -429,6 +431,50 @@ pub async fn share_screen(app: AppHandle, state: State<'_, AppState>, mode: Stri
         VoiceState { channel_id: Some(channel_id), sharing: true, error: None },
     );
     Ok(())
+}
+
+#[tauri::command]
+pub async fn server_base(state: State<'_, AppState>) -> Result<String, String> {
+    Ok(state.session.lock().await.base.clone())
+}
+
+#[tauri::command]
+pub async fn upload_bytes(
+    state: State<'_, AppState>,
+    filename: String,
+    mime: String,
+    bytes: Vec<u8>,
+) -> Result<UploadResponse, String> {
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name(filename)
+        .mime_str(&mime)
+        .map_err(|e| format!("unsupported file type: {e}"))?;
+    let form = reqwest::multipart::Form::new().part("file", part);
+
+    let response = state
+        .authed(reqwest::Method::POST, "/upload")
+        .await?
+        .multipart(form)
+        .send()
+        .await
+        .map_err(network_error)?;
+    decode(response).await
+}
+
+#[tauri::command]
+pub async fn hide_dm(state: State<'_, AppState>, channel_id: i64) -> Result<(), String> {
+    let response = state
+        .authed(reqwest::Method::POST, &format!("/channels/{channel_id}/dm/hide"))
+        .await?
+        .send()
+        .await
+        .map_err(network_error)?;
+
+    if response.status().is_success() {
+        Ok(())
+    } else {
+        Err(format!("could not remove the conversation ({})", response.status()))
+    }
 }
 
 #[tauri::command]

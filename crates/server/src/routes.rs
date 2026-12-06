@@ -186,6 +186,7 @@ pub fn app(state: AppState) -> Router {
         .route("/guilds/{id}/members", get(guild_members))
         .route("/voice", get(voice_occupancy))
         .route("/channels/{id}/voice/leave", post(leave_voice_channel))
+        .route("/channels/{id}/dm/hide", post(hide_dm))
         .route("/channels/{id}/messages", get(list_messages).post(post_message))
         .route("/channels/{id}/messages/search", get(search_messages))
         .route("/channels/{id}/join", post(join_channel))
@@ -297,7 +298,14 @@ async fn register(
 
     Ok(Json(AuthResponse {
         token,
-        user: User { id, username, display_name, bio: String::new() },
+        user: User {
+            id,
+            username,
+            display_name,
+            bio: String::new(),
+            avatar_url: None,
+            banner_url: None,
+        },
     }))
 }
 
@@ -310,7 +318,8 @@ async fn login(
     state.throttle(&key, 10, 300)?;
 
     let row = sqlx::query(
-        "select id, username, display_name, bio, password_hash from users where username = ?",
+        "select id, username, display_name, bio, avatar_path, banner_path, password_hash
+         from users where username = ?",
     )
     .bind(&username)
     .fetch_optional(&state.pool)
@@ -337,6 +346,8 @@ async fn login(
             username: row.try_get("username").unwrap_or_default(),
             display_name: row.try_get("display_name").unwrap_or_default(),
             bio: row.try_get("bio").unwrap_or_default(),
+            avatar_url: file_url(row.try_get("avatar_path").ok().flatten()),
+            banner_url: file_url(row.try_get("banner_path").ok().flatten()),
         },
     }))
 }
@@ -406,11 +417,75 @@ async fn update_me(
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not update profile"))?;
 
-    Ok(Json(User {
-        display_name: display_name.unwrap_or(user.display_name),
-        bio: bio.unwrap_or(user.bio),
-        ..user
-    }))
+    if let Some(avatar) = body.avatar {
+        let path = owned_image(&state.pool, user.id, &avatar).await?;
+        sqlx::query("update users set avatar_path = ? where id = ?")
+            .bind(path)
+            .bind(user.id)
+            .execute(&state.pool)
+            .await
+            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not update avatar"))?;
+    }
+
+    if let Some(banner) = body.banner {
+        let path = owned_image(&state.pool, user.id, &banner).await?;
+        sqlx::query("update users set banner_path = ? where id = ?")
+            .bind(path)
+            .bind(user.id)
+            .execute(&state.pool)
+            .await
+            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not update banner"))?;
+    }
+
+    Ok(Json(current_user(&state, &headers).await?))
+}
+
+async fn owned_image(pool: &SqlitePool, user_id: i64, reference: &str) -> Result<Option<String>, ApiError> {
+    let trimmed = reference.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    let token = trimmed.rsplit('/').next().unwrap_or(trimmed);
+    let owned = sqlx::query_scalar::<_, i64>("select 1 from uploads where token = ? and user_id = ?")
+        .bind(token)
+        .bind(user_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    match owned {
+        Some(_) => Ok(Some(token.to_string())),
+        None => Err(ApiError::new(StatusCode::BAD_REQUEST, "image must be one of your uploads")),
+    }
+}
+
+async fn hide_dm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(channel_id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let user = current_user(&state, &headers).await?;
+    require_membership(&state.pool, user.id, channel_id).await?;
+
+    let kind = sqlx::query_scalar::<_, String>("select kind from channels where id = ?")
+        .bind(channel_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    if kind.as_deref() != Some("dm") {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "not a conversation"));
+    }
+
+    sqlx::query("insert or ignore into dm_hidden (channel_id, user_id) values (?, ?)")
+        .bind(channel_id)
+        .bind(user.id)
+        .execute(&state.pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not hide the conversation"))?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn guilds(
@@ -809,7 +884,8 @@ async fn users(State(state): State<AppState>, headers: HeaderMap) -> Result<Json
 
     let online = state.online_ids();
     let rows = sqlx::query(
-        "select id, username, display_name from users where id != ? order by display_name collate nocase",
+        "select id, username, display_name, avatar_path from users where id != ?
+         order by display_name collate nocase",
     )
     .bind(user.id)
     .fetch_all(&state.pool)
@@ -823,14 +899,16 @@ async fn dms(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<V
     let user = current_user(&state, &headers).await?;
 
     let rows = sqlx::query(
-        "select c.id, u.id as user_id, u.username, u.display_name
+        "select c.id, u.id as user_id, u.username, u.display_name, u.avatar_path
          from channels c
          join dm_members mine on mine.channel_id = c.id and mine.user_id = ?
          join dm_members other on other.channel_id = c.id and other.user_id != ?
          join users u on u.id = other.user_id
          where c.kind = 'dm'
+           and not exists (select 1 from dm_hidden h where h.channel_id = c.id and h.user_id = ?)
          order by c.id desc",
     )
+    .bind(user.id)
     .bind(user.id)
     .bind(user.id)
     .fetch_all(&state.pool)
@@ -850,6 +928,7 @@ async fn dms(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<V
                         username: row.try_get("username").unwrap_or_default(),
                         display_name: row.try_get("display_name").unwrap_or_default(),
                         online: online.contains(&id),
+                        avatar_url: file_url(row.try_get("avatar_path").ok().flatten()),
                     },
                 }
             })
@@ -867,7 +946,7 @@ async fn create_dm(
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "cannot message yourself"));
     }
 
-    let other = sqlx::query("select id, username, display_name from users where id = ?")
+    let other = sqlx::query("select id, username, display_name, avatar_path from users where id = ?")
         .bind(body.user_id)
         .fetch_optional(&state.pool)
         .await
@@ -911,6 +990,14 @@ async fn create_dm(
     };
 
     let online = state.online_ids();
+    sqlx::query("delete from dm_hidden where channel_id = ? and user_id in (?, ?)")
+        .bind(channel_id)
+        .bind(user.id)
+        .bind(body.user_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not reopen the conversation"))?;
+
     Ok(Json(DmChannel { id: channel_id, user: row_to_summary(other, &online) }))
 }
 
@@ -921,7 +1008,14 @@ fn row_to_summary(row: sqlx::sqlite::SqliteRow, online: &HashSet<i64>) -> UserSu
         username: row.try_get("username").unwrap_or_default(),
         display_name: row.try_get("display_name").unwrap_or_default(),
         online: online.contains(&id),
+        avatar_url: file_url(row.try_get("avatar_path").ok().flatten()),
     }
+}
+
+fn file_url(token: Option<String>) -> Option<String> {
+    token
+        .filter(|value| !value.is_empty())
+        .map(|value| format!("/files/{value}"))
 }
 
 async fn guild_members(
@@ -946,7 +1040,7 @@ async fn guild_members(
 
     let online = state.online_ids();
     let rows = sqlx::query(
-        "select u.id, u.username, u.display_name, m.role
+        "select u.id, u.username, u.display_name, u.avatar_path, m.role
          from members m join users u on u.id = m.user_id
          where m.guild_id = ?
          order by case m.role when 'admin' then 0 else 1 end, u.display_name collate nocase",
@@ -1044,7 +1138,7 @@ async fn voice_occupancy(
 
         let mut users = Vec::new();
         for user_id in members {
-            let row = sqlx::query("select id, username, display_name from users where id = ?")
+            let row = sqlx::query("select id, username, display_name, avatar_path from users where id = ?")
                 .bind(user_id)
                 .fetch_optional(&state.pool)
                 .await
@@ -1164,7 +1258,7 @@ async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<User, Api
     let token_hash = hash_token(token);
 
     let row = sqlx::query(
-        "select u.id, u.username, u.display_name, u.bio
+        "select u.id, u.username, u.display_name, u.bio, u.avatar_path, u.banner_path
          from sessions s join users u on u.id = s.user_id
          where s.token_hash = ? and s.expires_at > ?",
     )
@@ -1183,6 +1277,8 @@ async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<User, Api
         username: row.try_get("username").unwrap_or_default(),
         display_name: row.try_get("display_name").unwrap_or_default(),
         bio: row.try_get("bio").unwrap_or_default(),
+        avatar_url: file_url(row.try_get("avatar_path").ok().flatten()),
+        banner_url: file_url(row.try_get("banner_path").ok().flatten()),
     })
 }
 

@@ -31,6 +31,12 @@ create table if not exists channels (
   kind     text not null check (kind in ('text', 'voice', 'dm'))
 );
 
+create table if not exists dm_hidden (
+  channel_id integer not null references channels(id) on delete cascade,
+  user_id    integer not null references users(id) on delete cascade,
+  primary key (channel_id, user_id)
+);
+
 create table if not exists dm_members (
   channel_id integer not null references channels(id) on delete cascade,
   user_id    integer not null references users(id) on delete cascade,

@@ -84,3 +84,26 @@ async fn a_conversation_is_private_to_its_two_members() {
     let (write, _) = call(&app, "POST", &format!("/channels/{dm}/messages"), Some(&carol), Some(serde_json::json!({ "body": "hello?" }))).await;
     assert_eq!(write, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn a_conversation_can_be_removed_from_your_list_and_reopened() {
+    let (app, _) = setup().await;
+    let (alice, _) = register(&app, "alice", "correct horse battery").await;
+    let (bob, bob_id) = register(&app, "bob", "correct horse battery").await;
+    let dm = open_dm(&app, &alice, bob_id).await;
+
+    let (status, _) = call(&app, "POST", &format!("/channels/{dm}/dm/hide"), Some(&alice), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (_, mine) = call(&app, "GET", "/dms", Some(&alice), None).await;
+    assert_eq!(mine.as_array().expect("dms").len(), 0);
+
+    let (_, theirs) = call(&app, "GET", "/dms", Some(&bob), None).await;
+    assert_eq!(theirs.as_array().expect("dms").len(), 1);
+
+    let reopened = open_dm(&app, &alice, bob_id).await;
+    assert_eq!(reopened, dm);
+
+    let (_, mine) = call(&app, "GET", "/dms", Some(&alice), None).await;
+    assert_eq!(mine.as_array().expect("dms").len(), 1);
+}

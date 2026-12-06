@@ -16,7 +16,7 @@ kithos-proto = { version = "0.1.0", path = "../../crates/proto" }
 livekit = "0.10.1"
 livekit-capture = { version = "0.1.9", features = ["source-pattern"] }
 livekit-token = "0.4.0"
-reqwest = { version = "0.13.5", features = ["json"] }
+reqwest = { version = "0.13.5", features = ["json", "multipart"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 tauri = { version = "2", features = [] }
