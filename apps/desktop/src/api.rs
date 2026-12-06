@@ -16,6 +16,13 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 pub const MESSAGE_NEW: &str = "message_new";
 pub const VOICE_STATE: &str = "voice_state";
+pub const PRESENCE_CHANGED: &str = "presence_changed";
+
+#[derive(Clone, serde::Serialize)]
+pub struct PresenceChange {
+    pub user_id: i64,
+    pub online: bool,
+}
 
 #[derive(Clone, serde::Serialize)]
 pub struct VoiceState {
@@ -376,6 +383,9 @@ pub async fn connect_events(app: AppHandle) -> Result<(), String> {
             match event {
                 Event::MessageNew(message) => {
                     let _ = events_app.emit(MESSAGE_NEW, message);
+                }
+                Event::PresenceChanged { user_id, online } => {
+                    let _ = events_app.emit(PRESENCE_CHANGED, PresenceChange { user_id, online });
                 }
             }
         }
