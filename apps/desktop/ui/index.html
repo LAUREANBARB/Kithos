@@ -45,9 +45,12 @@
       <aside class="sidebar">
         <div class="guild" id="sidebar-title">Home</div>
         <div id="sidebar-body" class="sidebar-body"></div>
-        <div class="account">
-          <button id="account-name" class="account-name" type="button"></button>
-          <button id="sign-out" class="ghost small" type="button">Sign out</button>
+
+        <div class="user-panel">
+          <span id="user-avatar" class="avatar"></span>
+          <span id="account-name" class="user-name"></span>
+          <button id="settings" class="icon-button" type="button" title="Settings">⚙</button>
+          <button id="sign-out" class="icon-button" type="button" title="Sign out">⏻</button>
         </div>
 
         <form id="profile-panel" class="profile-panel" hidden>
@@ -70,12 +73,15 @@
         </header>
 
         <div id="messages" class="messages"></div>
+        <div id="home-users" class="home-users" hidden></div>
 
         <form id="composer" class="composer">
           <input id="message-input" placeholder="Message" autocomplete="off" />
           <button type="submit">Send</button>
         </form>
       </main>
+
+      <aside id="members-panel" class="members"></aside>
     </section>
 
     <script src="app.js"></script>

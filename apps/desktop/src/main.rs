@@ -25,6 +25,7 @@ fn main() {
             api::me,
             api::update_profile,
             api::guilds,
+            api::guild_members,
             api::users,
             api::dms,
             api::create_dm,

@@ -16,6 +16,7 @@ const state = {
   hasMore: false,
   voiceChannel: null,
   picking: false,
+  members: [],
 };
 
 const byId = (id) => document.getElementById(id);
@@ -78,6 +79,7 @@ async function enterApp(user) {
   byId("auth").hidden = true;
   byId("app").hidden = false;
   byId("account-name").textContent = user.display_name || user.username;
+  byId("user-avatar").textContent = initials(user.display_name || user.username);
 
   state.guilds = await invoke("guilds");
   state.dms = await invoke("dms");
@@ -127,11 +129,125 @@ async function showHome() {
   await renderSidebar();
   state.channel = null;
   state.channelTitle = "";
-  byId("channel-name").textContent = "Direct messages";
-  byId("messages").innerHTML = "";
+  byId("channel-name").textContent = "Home";
   state.messages = [];
   state.hasMore = false;
   renderMessages();
+  setMainMode("home");
+  await renderHomeUsers();
+  await renderMembersPanel();
+}
+
+function setMainMode(mode) {
+  const home = mode === "home";
+  byId("home-users").hidden = !home;
+  byId("messages").hidden = home;
+  byId("composer").hidden = home;
+}
+
+async function renderHomeUsers() {
+  const list = byId("home-users");
+  list.innerHTML = "";
+  state.users = await invoke("users");
+
+  const online = state.users.filter((user) => user.online);
+  const heading = document.createElement("h3");
+  heading.textContent = `Online — ${online.length}`;
+  list.append(heading);
+
+  if (!online.length) {
+    const note = document.createElement("p");
+    note.className = "empty-note";
+    note.textContent = "Nobody else is online right now.";
+    list.append(note);
+    return;
+  }
+
+  for (const user of online) {
+    list.append(memberRow(user.display_name, true));
+  }
+}
+
+function memberRow(name, online, role) {
+  const row = document.createElement("div");
+  row.className = "member";
+
+  const dot = document.createElement("span");
+  dot.className = online ? "dot online" : "dot";
+
+  const avatar = document.createElement("span");
+  avatar.className = "avatar";
+  avatar.textContent = initials(name);
+
+  const label = document.createElement("span");
+  label.className = "name";
+  label.textContent = name;
+
+  row.append(dot, avatar, label);
+
+  if (role && role !== "member") {
+    const tag = document.createElement("span");
+    tag.className = "role-tag";
+    tag.textContent = role;
+    row.append(tag);
+  }
+
+  return row;
+}
+
+function panelSection(title, rows) {
+  const section = document.createElement("section");
+  const heading = document.createElement("h3");
+  heading.textContent = title;
+  section.append(heading);
+  for (const row of rows) {
+    section.append(row);
+  }
+  return section;
+}
+
+async function renderMembersPanel() {
+  const panel = byId("members-panel");
+  panel.innerHTML = "";
+
+  if (state.view === "home") {
+    const note = document.createElement("p");
+    note.className = "empty-note";
+    note.textContent = "Activity from voice channels and games will appear here.";
+    panel.append(panelSection("Activity", [note]));
+    return;
+  }
+
+  if (state.view === "guild" && state.guild) {
+    state.members = await invoke("guild_members", { guildId: state.guild.id });
+    const admins = state.members.filter((member) => member.role === "admin");
+    const rest = state.members.filter((member) => member.role !== "admin");
+
+    if (admins.length) {
+      panel.append(
+        panelSection(
+          "Admin",
+          admins.map((member) => memberRow(member.user.display_name, member.user.online, "admin")),
+        ),
+      );
+    }
+    panel.append(
+      panelSection(
+        "Members",
+        rest.map((member) => memberRow(member.user.display_name, member.user.online)),
+      ),
+    );
+    return;
+  }
+
+  if (state.channel && state.channel.kind === "dm") {
+    const dm = state.dms.find((entry) => entry.id === state.channel.id);
+    const rows = [memberRow(state.user.display_name || state.user.username, true)];
+    if (dm) {
+      rows.push(memberRow(dm.user.display_name, dm.user.online));
+    }
+    panel.append(panelSection("Members", rows));
+  }
 }
 
 async function showGuild(guild) {
@@ -142,6 +258,7 @@ async function showGuild(guild) {
   byId("sidebar-title").textContent = guild.name;
   renderRail();
   await renderSidebar();
+  setMainMode("channel");
 
   const firstText = state.channels.find((channel) => channel.kind === "text");
   if (firstText) {
@@ -239,16 +356,20 @@ async function openDm(dm) {
   state.channel = { id: dm.id, kind: "dm" };
   state.channelTitle = dm.user.display_name;
   byId("channel-name").textContent = dm.user.display_name;
+  setMainMode("channel");
   await renderSidebar();
   await loadChannel();
+  await renderMembersPanel();
 }
 
 async function openChannel(channel) {
   state.channel = channel;
   state.channelTitle = channel.name;
   byId("channel-name").textContent = channel.name;
+  setMainMode("channel");
   await renderSidebar();
   await loadChannel();
+  await renderMembersPanel();
 }
 
 async function loadChannel() {
@@ -420,6 +541,7 @@ async function saveProfile(event) {
     const user = await invoke("update_profile", { displayName, bio });
     state.user = user;
     byId("account-name").textContent = user.display_name || user.username;
+  byId("user-avatar").textContent = initials(user.display_name || user.username);
     toggleProfile(false);
   } catch (error) {
     const node = byId("profile-error");
@@ -455,13 +577,21 @@ function wire() {
   );
   byId("composer").addEventListener("submit", sendMessage);
   byId("sign-out").addEventListener("click", signOut);
-  byId("account-name").addEventListener("click", () => toggleProfile());
+  byId("settings").addEventListener("click", () => toggleProfile());
+  byId("user-avatar").addEventListener("click", () => toggleProfile());
   byId("profile-panel").addEventListener("submit", saveProfile);
   byId("profile-cancel").addEventListener("click", () => toggleProfile(false));
   byId("home-button").addEventListener("click", showHome);
 
   if (listen) {
     listen("message_new", (event) => appendMessage(event.payload));
+    listen("presence_changed", () => {
+      if (state.view === "home") {
+        renderHomeUsers();
+      } else {
+        renderMembersPanel();
+      }
+    });
     listen("voice_state", (event) => {
       applyVoiceState(event.payload.channel_id);
       if (event.payload.error) {

@@ -4,7 +4,8 @@ use futures_util::{SinkExt, StreamExt};
 use kithos_proto::{
     AuthResponse, CreateDmRequest, DmChannel, Event, Guild, JoinRoom, LoginRequest, Message,
     MessagePage,
-    RegisterRequest, SendMessageRequest, UpdateProfileRequest, User, UserSummary, PROTOCOL_HEADER,
+    Member, RegisterRequest, SendMessageRequest, UpdateProfileRequest, User, UserSummary,
+    PROTOCOL_HEADER,
     PROTOCOL_VERSION,
 };
 use livekit::prelude::{Room, RoomEvent, RoomOptions};
@@ -214,6 +215,17 @@ pub async fn update_profile(
 #[tauri::command]
 pub async fn guilds(state: State<'_, AppState>) -> Result<Vec<Guild>, String> {
     let response = state.authed(reqwest::Method::GET, "/guilds").await?.send().await.map_err(network_error)?;
+    decode(response).await
+}
+
+#[tauri::command]
+pub async fn guild_members(state: State<'_, AppState>, guild_id: i64) -> Result<Vec<Member>, String> {
+    let response = state
+        .authed(reqwest::Method::GET, &format!("/guilds/{guild_id}/members"))
+        .await?
+        .send()
+        .await
+        .map_err(network_error)?;
     decode(response).await
 }
 
