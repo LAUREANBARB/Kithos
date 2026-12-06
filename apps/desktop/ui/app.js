@@ -23,6 +23,8 @@ function setAuthMode(mode) {
   const registering = mode === "register";
   byId("display-row").hidden = !registering;
   byId("display_name").hidden = !registering;
+  byId("invite-row").hidden = !registering;
+  byId("invite").hidden = !registering;
   byId("submit").textContent = registering ? "Create account" : "Sign in";
   byId("toggle").textContent = registering ? "Back to sign in" : "Create account";
   byId("auth-hint").textContent = registering
@@ -51,7 +53,12 @@ async function authenticate() {
     await invoke("configure", { base: server });
     const user =
       authMode() === "register"
-        ? await invoke("register", { username, displayName, password })
+        ? await invoke("register", {
+            username,
+            displayName,
+            password,
+            invite: byId("invite").value.trim() || null,
+          })
         : await invoke("login", { username, password });
     await enterApp(user);
   } catch (error) {

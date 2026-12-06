@@ -49,12 +49,20 @@ pub struct LiveKitConfig {
     pub secret: String,
 }
 
+#[derive(Default)]
+struct Attempts {
+    count: u32,
+    window_start: i64,
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
     pub events: broadcast::Sender<Event>,
     pub uploads: PathBuf,
     pub livekit: Option<LiveKitConfig>,
+    invite: Option<String>,
+    attempts: std::sync::Arc<std::sync::Mutex<HashMap<String, Attempts>>>,
 }
 
 impl AppState {
@@ -71,7 +79,41 @@ impl AppState {
 
     pub fn with_livekit(pool: SqlitePool, uploads: PathBuf, livekit: Option<LiveKitConfig>) -> Self {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
-        Self { pool, events, uploads, livekit }
+        Self {
+            pool,
+            events,
+            uploads,
+            livekit,
+            invite: std::env::var("KITHOS_INVITE").ok().filter(|v| !v.trim().is_empty()),
+            attempts: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn with_invite(mut self, invite: Option<String>) -> Self {
+        self.invite = invite;
+        self
+    }
+
+    fn throttle(&self, key: &str, max: u32, window_secs: i64) -> Result<(), ApiError> {
+        let now = now_secs();
+        let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = attempts.entry(key.to_string()).or_default();
+        if now - entry.window_start >= window_secs {
+            entry.count = 0;
+            entry.window_start = now;
+        }
+        entry.count += 1;
+        if entry.count > max {
+            return Err(ApiError::new(StatusCode::TOO_MANY_REQUESTS, "too many attempts"));
+        }
+        Ok(())
+    }
+
+    fn clear_throttle(&self, key: &str) {
+        self.attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(key);
     }
 }
 
@@ -144,6 +186,12 @@ async fn register(
     State(state): State<AppState>,
     Json(body): Json<RegisterRequest>,
 ) -> Result<Json<AuthResponse>, ApiError> {
+    state.throttle("register", 10, 3600)?;
+
+    if !registration_allowed(&state, body.invite.as_deref()).await? {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "registration is closed"));
+    }
+
     let username = normalize_username(&body.username);
     validate_username(&username).map_err(|e| {
         ApiError::new(StatusCode::BAD_REQUEST, format!("invalid username: {e:?}"))
@@ -196,6 +244,8 @@ async fn login(
     Json(body): Json<LoginRequest>,
 ) -> Result<Json<AuthResponse>, ApiError> {
     let username = normalize_username(&body.username);
+    let key = format!("login:{username}");
+    state.throttle(&key, 10, 300)?;
 
     let row = sqlx::query(
         "select id, username, display_name, bio, password_hash from users where username = ?",
@@ -213,6 +263,7 @@ async fn login(
     if !verify_password(&body.password, &stored) {
         return Err(ApiError::new(StatusCode::UNAUTHORIZED, "invalid credentials"));
     }
+    state.clear_throttle(&key);
 
     let id: i64 = row.try_get("id").unwrap_or_default();
     let token = create_session(&state.pool, id).await?;
@@ -249,6 +300,19 @@ async fn logout(State(state): State<AppState>, headers: HeaderMap) -> Result<Sta
 
 async fn me(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<User>, ApiError> {
     Ok(Json(current_user(&state, &headers).await?))
+}
+
+async fn registration_allowed(state: &AppState, supplied: Option<&str>) -> Result<bool, ApiError> {
+    if let Some(expected) = &state.invite {
+        return Ok(supplied.is_some_and(|value| value.trim() == expected));
+    }
+
+    let users: i64 = sqlx::query_scalar("select count(*) from users")
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    Ok(users == 0)
 }
 
 async fn update_me(

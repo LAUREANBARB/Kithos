@@ -127,12 +127,13 @@ pub async fn register(
     username: String,
     display_name: String,
     password: String,
+    invite: Option<String>,
 ) -> Result<User, String> {
     let base = state.session.lock().await.base.clone();
     let response = http_client()
         .post(format!("{base}/auth/register"))
         .header(PROTOCOL_HEADER, PROTOCOL_VERSION.to_string())
-        .json(&RegisterRequest { username, display_name, password })
+        .json(&RegisterRequest { username, display_name, password, invite })
         .send()
         .await
         .map_err(network_error)?;

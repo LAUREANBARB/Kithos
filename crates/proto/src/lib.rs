@@ -27,6 +27,8 @@ pub struct RegisterRequest {
     pub username: String,
     pub display_name: String,
     pub password: String,
+    #[serde(default)]
+    pub invite: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

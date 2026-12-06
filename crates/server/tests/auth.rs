@@ -1,7 +1,7 @@
 mod common;
 
 use axum::http::{Request, StatusCode};
-use common::{call, register, setup, PROTOCOL};
+use common::{call, register, setup, INVITE, PROTOCOL};
 use axum::body::Body;
 use tower::ServiceExt;
 
@@ -16,7 +16,8 @@ async fn register_returns_a_token_and_user() {
         Some(serde_json::json!({
             "username": "Dvrkxn",
             "display_name": "Test User",
-            "password": "correct horse battery"
+            "password": "correct horse battery",
+            "invite": INVITE
         })),
     )
     .await;
@@ -40,7 +41,8 @@ async fn register_rejects_duplicate_usernames_case_insensitively() {
         Some(serde_json::json!({
             "username": "DVRKXN",
             "display_name": "Second",
-            "password": "another good password"
+            "password": "another good password",
+            "invite": INVITE
         })),
     )
     .await;
@@ -60,7 +62,8 @@ async fn register_rejects_short_passwords() {
         Some(serde_json::json!({
             "username": "someone",
             "display_name": "Someone",
-            "password": "short"
+            "password": "short",
+            "invite": INVITE
         })),
     )
     .await;

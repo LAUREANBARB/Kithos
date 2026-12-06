@@ -11,16 +11,20 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 pub const PROTOCOL: &str = "1";
+pub const INVITE: &str = "test-invite";
 
 pub async fn setup() -> (Router, SqlitePool) {
     let pool = init_memory_db().await.expect("in-memory database");
-    (app(AppState::new(pool.clone())), pool)
+    let state = AppState::new(pool.clone()).with_invite(Some(INVITE.to_string()));
+    (app(state), pool)
 }
 
 pub async fn setup_with_uploads() -> (Router, SqlitePool, TempDir) {
     let dir = tempfile::tempdir().expect("temp dir");
     let pool = init_memory_db().await.expect("in-memory database");
-    let router = app(AppState::with_livekit(pool.clone(), dir.path().to_path_buf(), None));
+    let state = AppState::with_livekit(pool.clone(), dir.path().to_path_buf(), None)
+        .with_invite(Some(INVITE.to_string()));
+    let router = app(state);
     (router, pool, dir)
 }
 
@@ -58,7 +62,8 @@ pub async fn call(
 pub async fn register(router: &Router, username: &str, password: &str) -> (String, i64) {    let body = serde_json::json!({
         "username": username,
         "display_name": "Test User",
-        "password": password
+        "password": password,
+        "invite": INVITE
     });
     let (status, response) = call(router, "POST", "/auth/register", None, Some(body)).await;
     assert_eq!(status, StatusCode::OK, "registration failed: {response}");
@@ -76,11 +81,9 @@ pub async fn setup_with_livekit() -> (Router, SqlitePool, tempfile::TempDir) {
         key: "devkey".to_string(),
         secret: "secret".to_string(),
     };
-    let router = app(AppState::with_livekit(
-        pool.clone(),
-        dir.path().to_path_buf(),
-        Some(livekit),
-    ));
+    let state = AppState::with_livekit(pool.clone(), dir.path().to_path_buf(), Some(livekit))
+        .with_invite(Some(INVITE.to_string()));
+    let router = app(state);
     (router, pool, dir)
 }
 
