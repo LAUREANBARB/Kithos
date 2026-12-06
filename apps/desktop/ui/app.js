@@ -16,6 +16,9 @@ const state = {
   hasMore: false,
   voiceChannel: null,
   sharing: false,
+  voiceRoster: [],
+  voiceSince: null,
+  voiceTimer: null,
   picking: false,
   members: [],
 };
@@ -565,6 +568,51 @@ async function signOut() {
   setAuthMode("login");
 }
 
+function renderVoiceRoster() {
+  const list = byId("voice-roster");
+  list.innerHTML = "";
+
+  for (const member of state.voiceRoster) {
+    const row = document.createElement("div");
+    row.className = "voice-member";
+
+    const avatar = document.createElement("span");
+    avatar.className = "avatar";
+    avatar.textContent = initials(member.name || "?");
+
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = member.is_self ? `${member.name} (you)` : member.name;
+
+    row.append(avatar, name);
+    list.append(row);
+  }
+
+  if (!state.voiceRoster.length) {
+    const avatar = document.createElement("span");
+    avatar.className = "avatar";
+    avatar.textContent = initials(state.user.display_name || state.user.username);
+    const name = document.createElement("span");
+    name.className = "name";
+    name.textContent = `${state.user.display_name || state.user.username} (you)`;
+    const row = document.createElement("div");
+    row.className = "voice-member";
+    row.append(avatar, name);
+    list.append(row);
+  }
+}
+
+function updateVoiceTimer() {
+  const node = byId("voice-timer");
+  if (!state.voiceSince) {
+    node.textContent = "";
+    return;
+  }
+  const seconds = Math.floor((Date.now() - state.voiceSince) / 1000);
+  const minutes = Math.floor(seconds / 60);
+  node.textContent = `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
 function applyVoiceState(channelId, sharing) {
   state.voiceChannel = channelId;
   state.sharing = Boolean(sharing);
@@ -575,10 +623,23 @@ function applyVoiceState(channelId, sharing) {
   if (channelId) {
     const channel = state.channels.find((entry) => entry.id === channelId);
     const name = channel ? channel.name : "voice";
-    byId("voice-title").textContent = state.sharing ? `Sharing in ${name}` : `Voice in ${name}`;
+    byId("voice-title").textContent = name;
     byId("share-open").textContent = state.sharing ? "Stop sharing" : "Share screen";
+    renderVoiceRoster();
+
+    if (!state.voiceSince) {
+      state.voiceSince = Date.now();
+      state.voiceTimer = setInterval(updateVoiceTimer, 1000);
+      updateVoiceTimer();
+    }
   } else {
     byId("share-menu").hidden = true;
+    state.voiceSince = null;
+    state.voiceRoster = [];
+    if (state.voiceTimer) {
+      clearInterval(state.voiceTimer);
+      state.voiceTimer = null;
+    }
   }
 
   renderSidebar();
@@ -636,6 +697,10 @@ function wire() {
 
   if (listen) {
     listen("message_new", (event) => appendMessage(event.payload));
+    listen("voice_roster", (event) => {
+      state.voiceRoster = event.payload;
+      renderVoiceRoster();
+    });
     listen("presence_changed", () => {
       if (state.view === "home") {
         renderHomeUsers();

@@ -24,6 +24,34 @@ pub enum ShareSource {
     Window,
 }
 pub const PRESENCE_CHANGED: &str = "presence_changed";
+pub const VOICE_ROSTER: &str = "voice_roster";
+
+#[derive(Clone, serde::Serialize)]
+pub struct VoiceMember {
+    pub identity: String,
+    pub name: String,
+    pub is_self: bool,
+}
+
+fn voice_roster(room: &Room) -> Vec<VoiceMember> {
+    let local = room.local_participant();
+    let mut members = vec![VoiceMember {
+        identity: local.identity().to_string(),
+        name: local.name(),
+        is_self: true,
+    }];
+
+    for participant in room.remote_participants().values() {
+        members.push(VoiceMember {
+            identity: participant.identity().to_string(),
+            name: participant.name(),
+            is_self: false,
+        });
+    }
+
+    members.sort_by(|a, b| b.is_self.cmp(&a.is_self).then_with(|| a.name.cmp(&b.name)));
+    members
+}
 
 #[derive(Clone, serde::Serialize)]
 pub struct PresenceChange {
@@ -42,7 +70,6 @@ pub struct VoiceSession {
     channel_id: i64,
     room: std::sync::Arc<Room>,
     share: Option<Share>,
-    _events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
 }
 
 pub struct Share {
@@ -368,17 +395,32 @@ async fn join_voice_inner(
         .await
         .map_err(|e| format!("cannot join the voice room: {e}"))?;
 
+    let room = std::sync::Arc::new(room);
     *state.voice.lock().await = Some(VoiceSession {
         channel_id,
-        room: std::sync::Arc::new(room),
+        room: std::sync::Arc::clone(&room),
         share: None,
-        _events: events,
     });
 
     let _ = app.emit(
         VOICE_STATE,
         VoiceState { channel_id: Some(channel_id), sharing: false, error: None },
     );
+    let _ = app.emit(VOICE_ROSTER, voice_roster(&room));
+
+    let roster_app = app.clone();
+    let mut events = events;
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = events.recv().await {
+            if matches!(
+                event,
+                RoomEvent::ParticipantConnected(_) | RoomEvent::ParticipantDisconnected(_)
+            ) {
+                let _ = roster_app.emit(VOICE_ROSTER, voice_roster(&room));
+            }
+        }
+    });
+
     Ok(())
 }
 

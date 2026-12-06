@@ -656,3 +656,41 @@ button.danger {
 button.danger:hover {
   background: #1a0d0d;
 }
+
+.voice-icon {
+  font-size: 13px;
+  line-height: 1;
+}
+
+.voice-timer {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.voice-roster {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.voice-member {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  padding: 2px 0;
+}
+
+.voice-member .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 10px;
+}
+
+.voice-member .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
