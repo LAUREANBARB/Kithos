@@ -26,9 +26,15 @@ create table if not exists guilds (
 
 create table if not exists channels (
   id       integer primary key,
-  guild_id integer not null references guilds(id) on delete cascade,
+  guild_id integer references guilds(id) on delete cascade,
   name     text not null,
-  kind     text not null check (kind in ('text', 'voice'))
+  kind     text not null check (kind in ('text', 'voice', 'dm'))
+);
+
+create table if not exists dm_members (
+  channel_id integer not null references channels(id) on delete cascade,
+  user_id    integer not null references users(id) on delete cascade,
+  primary key (channel_id, user_id)
 );
 
 create table if not exists members (
@@ -88,11 +94,34 @@ create trigger if not exists messages_fts_update after update on messages begin
 end;
 ";
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+
+const REBUILD_CHANNELS: &str = "
+pragma foreign_keys = off;
+create table channels_new (
+  id       integer primary key,
+  guild_id integer references guilds(id) on delete cascade,
+  name     text not null,
+  kind     text not null check (kind in ('text', 'voice', 'dm'))
+);
+insert into channels_new (id, guild_id, name, kind) select id, guild_id, name, kind from channels;
+drop table channels;
+alter table channels_new rename to channels;
+create index if not exists channels_guild_id on channels(guild_id);
+pragma foreign_keys = on;
+";
 
 async fn apply_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(SCHEMA).execute(pool).await?;
     sqlx::raw_sql(FTS_SCHEMA).execute(pool).await?;
+
+    let not_null: Option<i64> =
+        sqlx::query_scalar("select \"notnull\" from pragma_table_info('channels') where name = 'guild_id'")
+            .fetch_optional(pool)
+            .await?;
+    if not_null == Some(1) {
+        sqlx::raw_sql(REBUILD_CHANNELS).execute(pool).await?;
+    }
 
     let version: i64 = sqlx::query_scalar("pragma user_version").fetch_one(pool).await?;
     if version < SCHEMA_VERSION {

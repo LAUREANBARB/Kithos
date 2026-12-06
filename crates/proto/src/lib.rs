@@ -75,6 +75,24 @@ pub struct Attachment {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserSummary {
+    pub id: i64,
+    pub username: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DmChannel {
+    pub id: i64,
+    pub user: UserSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateDmRequest {
+    pub user_id: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Message {
     pub id: i64,
     pub channel_id: i64,

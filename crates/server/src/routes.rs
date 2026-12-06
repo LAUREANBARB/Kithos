@@ -11,8 +11,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use kithos_proto::{
     normalize_username, validate_username, Attachment, AuthResponse, Channel, ChannelKind, ErrorBody,
-    Event, Guild, JoinRoom, LoginRequest, Message, MessagePage, RegisterRequest, SendMessageRequest,
-    UpdateProfileRequest, UploadResponse, User, ATTACHMENTS_PER_MESSAGE, BIO_MAX, DISPLAY_NAME_MAX,
+    CreateDmRequest, DmChannel, Event, Guild, JoinRoom, LoginRequest, Message, MessagePage,
+    RegisterRequest, SendMessageRequest, UpdateProfileRequest, UploadResponse, User, UserSummary,
+    ATTACHMENTS_PER_MESSAGE, BIO_MAX, DISPLAY_NAME_MAX,
     MESSAGE_MAX, PAGE_DEFAULT, PAGE_MAX, PASSWORD_MIN, PROTOCOL_HEADER, PROTOCOL_VERSION,
     UPLOAD_MAX_BYTES,
 };
@@ -124,6 +125,8 @@ pub fn app(state: AppState) -> Router {
         .route("/auth/logout", post(logout))
         .route("/me", get(me).patch(update_me))
         .route("/guilds", get(guilds))
+        .route("/users", get(users))
+        .route("/dms", get(dms).post(create_dm))
         .route("/channels/{id}/messages", get(list_messages).post(post_message))
         .route("/channels/{id}/messages/search", get(search_messages))
         .route("/channels/{id}/join", post(join_channel))
@@ -742,6 +745,116 @@ fn is_file_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
 
+async fn users(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<UserSummary>>, ApiError> {
+    let user = current_user(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "select id, username, display_name from users where id != ? order by display_name collate nocase",
+    )
+    .bind(user.id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    Ok(Json(rows.into_iter().map(row_to_summary).collect()))
+}
+
+async fn dms(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<DmChannel>>, ApiError> {
+    let user = current_user(&state, &headers).await?;
+
+    let rows = sqlx::query(
+        "select c.id, u.id as user_id, u.username, u.display_name
+         from channels c
+         join dm_members mine on mine.channel_id = c.id and mine.user_id = ?
+         join dm_members other on other.channel_id = c.id and other.user_id != ?
+         join users u on u.id = other.user_id
+         where c.kind = 'dm'
+         order by c.id desc",
+    )
+    .bind(user.id)
+    .bind(user.id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|row| DmChannel {
+                id: row.try_get("id").unwrap_or_default(),
+                user: UserSummary {
+                    id: row.try_get("user_id").unwrap_or_default(),
+                    username: row.try_get("username").unwrap_or_default(),
+                    display_name: row.try_get("display_name").unwrap_or_default(),
+                },
+            })
+            .collect(),
+    ))
+}
+
+async fn create_dm(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateDmRequest>,
+) -> Result<Json<DmChannel>, ApiError> {
+    let user = current_user(&state, &headers).await?;
+    if body.user_id == user.id {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "cannot message yourself"));
+    }
+
+    let other = sqlx::query("select id, username, display_name from users where id = ?")
+        .bind(body.user_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "no such user"))?;
+
+    let existing = sqlx::query_scalar::<_, i64>(
+        "select c.id from channels c
+         where c.kind = 'dm'
+           and exists (select 1 from dm_members d where d.channel_id = c.id and d.user_id = ?)
+           and exists (select 1 from dm_members d where d.channel_id = c.id and d.user_id = ?)
+         limit 1",
+    )
+    .bind(user.id)
+    .bind(body.user_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    let channel_id = match existing {
+        Some(id) => id,
+        None => {
+            let id = sqlx::query_scalar::<_, i64>(
+                "insert into channels (guild_id, name, kind) values (null, '', 'dm') returning id",
+            )
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not create the conversation"))?;
+
+            sqlx::query("insert into dm_members (channel_id, user_id) values (?, ?), (?, ?)")
+                .bind(id)
+                .bind(user.id)
+                .bind(id)
+                .bind(body.user_id)
+                .execute(&state.pool)
+                .await
+                .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not create the conversation"))?;
+
+            id
+        }
+    };
+
+    Ok(Json(DmChannel { id: channel_id, user: row_to_summary(other) }))
+}
+
+fn row_to_summary(row: sqlx::sqlite::SqliteRow) -> UserSummary {
+    UserSummary {
+        id: row.try_get("id").unwrap_or_default(),
+        username: row.try_get("username").unwrap_or_default(),
+        display_name: row.try_get("display_name").unwrap_or_default(),
+    }
+}
+
 async fn join_channel(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -809,8 +922,12 @@ async fn events(
 
 async fn visible_channels(pool: &SqlitePool, user_id: i64) -> Result<HashSet<i64>, ApiError> {
     let rows = sqlx::query_scalar::<_, i64>(
-        "select c.id from channels c join members m on m.guild_id = c.guild_id where m.user_id = ?",
+        "select c.id from channels c
+         where exists (select 1 from members m where m.guild_id = c.guild_id and m.user_id = ?)
+            or exists (select 1 from dm_members d where d.channel_id = c.id and d.user_id = ?)",
     )
+    .bind(user_id)
+    .bind(user_id)
     .bind(user_id)
     .fetch_all(pool)
     .await
@@ -892,11 +1009,16 @@ async fn current_user(state: &AppState, headers: &HeaderMap) -> Result<User, Api
 
 async fn require_membership(pool: &SqlitePool, user_id: i64, channel_id: i64) -> Result<(), ApiError> {
     let row = sqlx::query_scalar::<_, i64>(
-        "select 1 from members m join channels c on c.guild_id = m.guild_id
-         where m.user_id = ? and c.id = ?",
+        "select 1 from channels c
+         where c.id = ?
+           and (
+             exists (select 1 from members m where m.guild_id = c.guild_id and m.user_id = ?)
+             or exists (select 1 from dm_members d where d.channel_id = c.id and d.user_id = ?)
+           )",
     )
-    .bind(user_id)
     .bind(channel_id)
+    .bind(user_id)
+    .bind(user_id)
     .fetch_optional(pool)
     .await
     .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
