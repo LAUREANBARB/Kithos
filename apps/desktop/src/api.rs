@@ -2,11 +2,9 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use kithos_proto::{
-    AuthResponse, CreateDmRequest, DmChannel, Event, Guild, JoinRoom, LoginRequest, Message,
-    MessagePage,
-    Member, RegisterRequest, SendMessageRequest, UpdateProfileRequest, User, UserSummary,
-    PROTOCOL_HEADER,
-    PROTOCOL_VERSION,
+    AuthResponse, CreateDmRequest, DmChannel, Event, Guild, JoinRoom, LoginRequest, Member, Message,
+    MessagePage, RegisterRequest, SendMessageRequest, UpdateProfileRequest, User, UserSummary,
+    VoiceOccupancy, PROTOCOL_HEADER, PROTOCOL_VERSION,
 };
 use livekit::prelude::{Room, RoomEvent, RoomOptions, TrackSid};
 use serde::de::DeserializeOwned;
@@ -17,6 +15,7 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 pub const MESSAGE_NEW: &str = "message_new";
 pub const VOICE_STATE: &str = "voice_state";
+pub const VOICE_CHANGED: &str = "voice_changed";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ShareSource {
@@ -24,34 +23,7 @@ pub enum ShareSource {
     Window,
 }
 pub const PRESENCE_CHANGED: &str = "presence_changed";
-pub const VOICE_ROSTER: &str = "voice_roster";
 
-#[derive(Clone, serde::Serialize)]
-pub struct VoiceMember {
-    pub identity: String,
-    pub name: String,
-    pub is_self: bool,
-}
-
-fn voice_roster(room: &Room) -> Vec<VoiceMember> {
-    let local = room.local_participant();
-    let mut members = vec![VoiceMember {
-        identity: local.identity().to_string(),
-        name: local.name(),
-        is_self: true,
-    }];
-
-    for participant in room.remote_participants().values() {
-        members.push(VoiceMember {
-            identity: participant.identity().to_string(),
-            name: participant.name(),
-            is_self: false,
-        });
-    }
-
-    members.sort_by(|a, b| b.is_self.cmp(&a.is_self).then_with(|| a.name.cmp(&b.name)));
-    members
-}
 
 #[derive(Clone, serde::Serialize)]
 pub struct PresenceChange {
@@ -70,6 +42,7 @@ pub struct VoiceSession {
     channel_id: i64,
     room: std::sync::Arc<Room>,
     share: Option<Share>,
+    _events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
 }
 
 pub struct Share {
@@ -336,6 +309,20 @@ pub async fn send_message(
 }
 
 async fn stop_voice(state: &AppState) {
+    let channel = {
+        let guard = state.voice.lock().await;
+        guard.as_ref().map(|session| session.channel_id)
+    };
+
+    if let Some(channel_id) = channel {
+        if let Ok(request) = state
+            .authed(reqwest::Method::POST, &format!("/channels/{channel_id}/voice/leave"))
+            .await
+        {
+            let _ = request.send().await;
+        }
+    }
+
     if let Some(session) = state.voice.lock().await.take() {
         let _ = session.room.close().await;
     }
@@ -400,42 +387,13 @@ async fn join_voice_inner(
         channel_id,
         room: std::sync::Arc::clone(&room),
         share: None,
+        _events: events,
     });
 
     let _ = app.emit(
         VOICE_STATE,
         VoiceState { channel_id: Some(channel_id), sharing: false, error: None },
     );
-    let roster_app = app.clone();
-    let mut events = events;
-    tauri::async_runtime::spawn(async move {
-        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
-        let mut last: Vec<VoiceMember> = Vec::new();
-
-        loop {
-            tokio::select! {
-                _ = ticker.tick() => {}
-                event = events.recv() => {
-                    if event.is_none() {
-                        break;
-                    }
-                }
-            }
-
-            let roster = voice_roster(&room);
-            let changed = roster.len() != last.len()
-                || roster
-                    .iter()
-                    .zip(last.iter())
-                    .any(|(now, before)| now.identity != before.identity || now.name != before.name);
-
-            if changed {
-                let _ = roster_app.emit(VOICE_ROSTER, roster.clone());
-                last = roster;
-            }
-        }
-    });
-
     Ok(())
 }
 
@@ -474,12 +432,9 @@ pub async fn share_screen(app: AppHandle, state: State<'_, AppState>, mode: Stri
 }
 
 #[tauri::command]
-pub async fn voice_members(state: State<'_, AppState>) -> Result<Vec<VoiceMember>, String> {
-    let guard = state.voice.lock().await;
-    Ok(match guard.as_ref() {
-        Some(session) => voice_roster(&session.room),
-        None => Vec::new(),
-    })
+pub async fn voice_occupancy(state: State<'_, AppState>) -> Result<Vec<VoiceOccupancy>, String> {
+    let response = state.authed(reqwest::Method::GET, "/voice").await?.send().await.map_err(network_error)?;
+    decode(response).await
 }
 
 #[tauri::command]
@@ -552,6 +507,9 @@ pub async fn connect_events(app: AppHandle) -> Result<(), String> {
                 }
                 Event::PresenceChanged { user_id, online } => {
                     let _ = events_app.emit(PRESENCE_CHANGED, PresenceChange { user_id, online });
+                }
+                Event::VoiceChanged { .. } => {
+                    let _ = events_app.emit(VOICE_CHANGED, ());
                 }
             }
         }

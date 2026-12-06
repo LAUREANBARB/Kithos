@@ -34,7 +34,7 @@ fn main() {
             api::connect_events,
             api::join_voice,
             api::share_screen,
-            api::voice_members,
+            api::voice_occupancy,
             api::stop_share,
             api::leave_voice,
         ])

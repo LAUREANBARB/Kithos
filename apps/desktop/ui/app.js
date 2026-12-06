@@ -16,7 +16,7 @@ const state = {
   hasMore: false,
   voiceChannel: null,
   sharing: false,
-  voiceRoster: [],
+  voiceOccupancy: [],
   voiceSince: null,
   voiceTimer: null,
   picking: false,
@@ -89,6 +89,8 @@ async function enterApp(user) {
   state.dms = await invoke("dms");
   renderRail();
   await showHome();
+
+  await refreshVoiceOccupancy();
 
   invoke("connect_events").catch(() => {
     byId("connection").textContent = "offline";
@@ -315,18 +317,13 @@ async function renderSidebar() {
     });
     body.append(row);
 
-    if (channel.kind === "voice" && state.voiceChannel === channel.id) {
-      const roster = state.voiceRoster.length
-        ? state.voiceRoster
-        : [
-            {
-              name: state.user.display_name || state.user.username,
-              is_self: true,
-            },
-          ];
-
-      for (const member of roster) {
-        const entry = voiceMemberRow(member);
+    if (channel.kind === "voice") {
+      const occupied = state.voiceOccupancy.find((entry) => entry.channel_id === channel.id);
+      for (const user of occupied ? occupied.users : []) {
+        const entry = voiceMemberRow({
+          name: user.display_name || user.username,
+          is_self: user.id === state.user.id,
+        });
         entry.classList.add("in-voice");
         body.append(entry);
       }
@@ -585,6 +582,15 @@ async function signOut() {
   setAuthMode("login");
 }
 
+async function refreshVoiceOccupancy() {
+  try {
+    state.voiceOccupancy = await invoke("voice_occupancy");
+  } catch {
+    state.voiceOccupancy = [];
+  }
+  renderSidebar();
+}
+
 function voiceMemberRow(member) {
   const row = document.createElement("div");
   row.className = "voice-member";
@@ -625,13 +631,7 @@ function applyVoiceState(channelId, sharing) {
     byId("voice-title").textContent = name;
     byId("share-open").textContent = state.sharing ? "Stop sharing" : "Share screen";
 
-    invoke("voice_members")
-      .then((members) => {
-        state.voiceRoster = members;
-        renderSidebar();
-      })
-      .catch(() => {});
-
+    refreshVoiceOccupancy();
     renderSidebar();
 
     if (!state.voiceSince) {
@@ -642,7 +642,6 @@ function applyVoiceState(channelId, sharing) {
   } else {
     byId("share-menu").hidden = true;
     state.voiceSince = null;
-    state.voiceRoster = [];
     if (state.voiceTimer) {
       clearInterval(state.voiceTimer);
       state.voiceTimer = null;
@@ -704,10 +703,7 @@ function wire() {
 
   if (listen) {
     listen("message_new", (event) => appendMessage(event.payload));
-    listen("voice_roster", (event) => {
-      state.voiceRoster = event.payload;
-      renderSidebar();
-    });
+    listen("voice_changed", () => refreshVoiceOccupancy());
     listen("presence_changed", () => {
       if (state.view === "home") {
         renderHomeUsers();

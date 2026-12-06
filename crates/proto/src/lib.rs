@@ -148,6 +148,13 @@ pub struct MessagePage {
 pub enum Event {
     MessageNew(Message),
     PresenceChanged { user_id: i64, online: bool },
+    VoiceChanged { channel_id: i64, user_id: i64, joined: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceOccupancy {
+    pub channel_id: i64,
+    pub users: Vec<UserSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

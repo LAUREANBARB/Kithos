@@ -12,6 +12,7 @@ use axum::{Json, Router};
 use kithos_proto::{
     normalize_username, validate_username, Attachment, AuthResponse, Channel, ChannelKind, ErrorBody,
     CreateDmRequest, DmChannel, Event, Guild, JoinRoom, LoginRequest, Member, Message, MessagePage,
+    VoiceOccupancy,
     RegisterRequest, SendMessageRequest, UpdateProfileRequest, UploadResponse, User, UserSummary,
     ATTACHMENTS_PER_MESSAGE, BIO_MAX, DISPLAY_NAME_MAX,
     MESSAGE_MAX, PAGE_DEFAULT, PAGE_MAX, PASSWORD_MIN, PROTOCOL_HEADER, PROTOCOL_VERSION,
@@ -65,6 +66,7 @@ pub struct AppState {
     invite: Option<String>,
     attempts: std::sync::Arc<std::sync::Mutex<HashMap<String, Attempts>>>,
     online: std::sync::Arc<std::sync::Mutex<HashSet<i64>>>,
+    voice: std::sync::Arc<std::sync::Mutex<HashMap<i64, HashSet<i64>>>>,
 }
 
 impl AppState {
@@ -89,6 +91,39 @@ impl AppState {
             invite: std::env::var("KITHOS_INVITE").ok().filter(|v| !v.trim().is_empty()),
             attempts: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
             online: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
+            voice: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+        }
+    }
+
+    fn set_voice(&self, channel_id: i64, user_id: i64, joined: bool) {
+        let changed = {
+            let mut map = self.voice.lock().unwrap_or_else(|e| e.into_inner());
+            let members = map.entry(channel_id).or_default();
+            if joined {
+                members.insert(user_id)
+            } else {
+                members.remove(&user_id)
+            }
+        };
+
+        if changed {
+            let _ = self.events.send(Event::VoiceChanged { channel_id, user_id, joined });
+        }
+    }
+
+    fn clear_voice(&self, user_id: i64) {
+        let mut emptied = Vec::new();
+        {
+            let mut map = self.voice.lock().unwrap_or_else(|e| e.into_inner());
+            for (channel_id, members) in map.iter_mut() {
+                if members.remove(&user_id) {
+                    emptied.push(*channel_id);
+                }
+            }
+        }
+
+        for channel_id in emptied {
+            let _ = self.events.send(Event::VoiceChanged { channel_id, user_id, joined: false });
         }
     }
 
@@ -149,6 +184,8 @@ pub fn app(state: AppState) -> Router {
         .route("/users", get(users))
         .route("/dms", get(dms).post(create_dm))
         .route("/guilds/{id}/members", get(guild_members))
+        .route("/voice", get(voice_occupancy))
+        .route("/channels/{id}/voice/leave", post(leave_voice_channel))
         .route("/channels/{id}/messages", get(list_messages).post(post_message))
         .route("/channels/{id}/messages/search", get(search_messages))
         .route("/channels/{id}/join", post(join_channel))
@@ -961,7 +998,67 @@ async fn join_channel(
         .to_jwt()
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "could not sign the join token"))?;
 
+    state.set_voice(channel_id, user.id, true);
+
     Ok(Json(JoinRoom { url: config.url.clone(), room, token }))
+}
+
+async fn leave_voice_channel(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(channel_id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let user = current_user(&state, &headers).await?;
+    require_membership(&state.pool, user.id, channel_id).await?;
+    state.set_voice(channel_id, user.id, false);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn voice_occupancy(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<VoiceOccupancy>>, ApiError> {
+    let user = current_user(&state, &headers).await?;
+
+    let channels = sqlx::query_scalar::<_, i64>(
+        "select c.id from channels c
+         where c.kind = 'voice'
+           and exists (select 1 from members m where m.guild_id = c.guild_id and m.user_id = ?)",
+    )
+    .bind(user.id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    let occupancy = state.voice.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let online = state.online_ids();
+    let mut out = Vec::new();
+
+    for channel_id in channels {
+        let Some(members) = occupancy.get(&channel_id) else {
+            continue;
+        };
+        if members.is_empty() {
+            continue;
+        }
+
+        let mut users = Vec::new();
+        for user_id in members {
+            let row = sqlx::query("select id, username, display_name from users where id = ?")
+                .bind(user_id)
+                .fetch_optional(&state.pool)
+                .await
+                .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+            if let Some(row) = row {
+                users.push(row_to_summary(row, &online));
+            }
+        }
+
+        users.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+        out.push(VoiceOccupancy { channel_id, users });
+    }
+
+    Ok(Json(out))
 }
 
 async fn channel_kind(pool: &SqlitePool, channel_id: i64) -> Result<ChannelKind, ApiError> {
@@ -998,6 +1095,7 @@ async fn events(
         socket_state.set_online(user_id, true);
         crate::ws::run(socket, receiver, visible).await;
         socket_state.set_online(user_id, false);
+        socket_state.clear_voice(user_id);
     }))
 }
 
