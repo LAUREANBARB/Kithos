@@ -1,4 +1,5 @@
 mod api;
+mod voice;
 
 fn main() {
     let state = api::AppState::new();
@@ -7,6 +8,11 @@ fn main() {
 
     tauri::Builder::default()
         .manage(state)
+        .setup(|app| {
+            #[cfg(debug_assertions)]
+            api::dev_auto_join(app.handle());
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             api::configure,
             api::register,
@@ -18,6 +24,8 @@ fn main() {
             api::list_messages,
             api::send_message,
             api::connect_events,
+            api::join_voice,
+            api::leave_voice,
         ])
         .run(tauri::generate_context!())
         .expect("failed to start Kithos");

@@ -8,6 +8,7 @@ const state = {
   channel: null,
   messages: [],
   hasMore: false,
+  voiceChannel: null,
 };
 
 const byId = (id) => document.getElementById(id);
@@ -95,6 +96,9 @@ function renderChannels() {
     if (state.channel && state.channel.id === channel.id) {
       button.classList.add("active");
     }
+    if (state.voiceChannel === channel.id) {
+      button.classList.add("active");
+    }
 
     const marker = document.createElement("span");
     marker.className = "marker";
@@ -107,6 +111,8 @@ function renderChannels() {
     button.addEventListener("click", () => {
       if (channel.kind === "text") {
         openChannel(channel);
+      } else {
+        toggleVoice(channel);
       }
     });
     list.append(button);
@@ -221,6 +227,18 @@ async function loadOlder() {
   list.scrollTop = list.scrollHeight - previousHeight;
 }
 
+async function toggleVoice(channel) {
+  try {
+    if (state.voiceChannel === channel.id) {
+      await invoke("leave_voice");
+    } else {
+      await invoke("join_voice", { channelId: channel.id });
+    }
+  } catch (error) {
+    byId("connection").textContent = String(error);
+  }
+}
+
 async function sendMessage(event) {
   event.preventDefault();
   const input = byId("message-input");
@@ -281,6 +299,12 @@ async function signOut() {
   setAuthMode("login");
 }
 
+function applyVoiceState(channelId) {
+  state.voiceChannel = channelId;
+  renderChannels();
+  byId("connection").textContent = channelId ? "sharing screen" : "connected";
+}
+
 function wire() {
   byId("auth-form").addEventListener("submit", (event) => {
     event.preventDefault();
@@ -298,6 +322,12 @@ function wire() {
 
   if (listen) {
     listen("message_new", (event) => appendMessage(event.payload));
+    listen("voice_state", (event) => {
+      applyVoiceState(event.payload.channel_id);
+      if (event.payload.error) {
+        byId("connection").textContent = event.payload.error;
+      }
+    });
   }
 }
 

@@ -2,9 +2,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use kithos_proto::{
-    AuthResponse, Channel, Event, Guild, LoginRequest, Message, MessagePage, RegisterRequest,
-    SendMessageRequest, UpdateProfileRequest, User, PROTOCOL_HEADER, PROTOCOL_VERSION,
+    AuthResponse, Channel, Event, Guild, JoinRoom, LoginRequest, Message, MessagePage,
+    RegisterRequest, SendMessageRequest, UpdateProfileRequest, User, PROTOCOL_HEADER,
+    PROTOCOL_VERSION,
 };
+use livekit::prelude::{Room, RoomEvent, RoomOptions};
 use serde::de::DeserializeOwned;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
@@ -12,6 +14,25 @@ use tauri::async_runtime::JoinHandle;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
 pub const MESSAGE_NEW: &str = "message_new";
+pub const VOICE_STATE: &str = "voice_state";
+
+#[derive(Clone, serde::Serialize)]
+pub struct VoiceState {
+    pub channel_id: Option<i64>,
+    pub error: Option<String>,
+}
+
+pub struct VoiceSession {
+    room: Room,
+    pump: livekit_capture::pump::RunningPump,
+    _events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
+}
+
+impl Drop for VoiceSession {
+    fn drop(&mut self) {
+        self.pump.stop();
+    }
+}
 
 pub struct Session {
     base: String,
@@ -21,6 +42,7 @@ pub struct Session {
 pub struct AppState {
     session: Mutex<Session>,
     events: Mutex<Option<JoinHandle<()>>>,
+    voice: Mutex<Option<VoiceSession>>,
 }
 
 impl AppState {
@@ -31,6 +53,7 @@ impl AppState {
                 token: None,
             }),
             events: Mutex::new(None),
+            voice: Mutex::new(None),
         }
     }
 
@@ -226,6 +249,75 @@ pub async fn send_message(
         .await
         .map_err(network_error)?;
     decode(response).await
+}
+
+async fn stop_voice(state: &AppState) {
+    if let Some(session) = state.voice.lock().await.take() {
+        session.pump.stop();
+        let _ = session.room.close().await;
+    }
+}
+
+#[tauri::command]
+pub async fn join_voice(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    channel_id: i64,
+) -> Result<(), String> {
+    join_voice_inner(&app, &state, channel_id).await
+}
+
+#[cfg(debug_assertions)]
+pub fn dev_auto_join(app: &AppHandle) {
+    let Ok(raw) = std::env::var("KITHOS_DEV_JOIN") else {
+        return;
+    };
+    let Ok(channel_id) = raw.parse::<i64>() else {
+        return;
+    };
+
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let state = handle.state::<AppState>();
+        match join_voice_inner(&handle, &state, channel_id).await {
+            Ok(()) => eprintln!("dev join: sharing channel {channel_id}"),
+            Err(error) => eprintln!("dev join failed: {error}"),
+        }
+    });
+}
+
+async fn join_voice_inner(
+    app: &AppHandle,
+    state: &AppState,
+    channel_id: i64,
+) -> Result<(), String> {
+    stop_voice(&state).await;
+
+    let response = state
+        .authed(reqwest::Method::POST, &format!("/channels/{channel_id}/join"))
+        .await?
+        .send()
+        .await
+        .map_err(network_error)?;
+    let join: JoinRoom = decode(response).await?;
+
+    let (room, events) = Room::connect(&join.url, &join.token, RoomOptions::default())
+        .await
+        .map_err(|e| format!("cannot join the voice room: {e}"))?;
+
+    let pump = crate::voice::publish_screen(&room).await?;
+
+    *state.voice.lock().await = Some(VoiceSession { room, pump, _events: events });
+
+    let _ = app.emit(VOICE_STATE, VoiceState { channel_id: Some(channel_id), error: None });
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn leave_voice(app: AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+    stop_voice(&state).await;
+    let _ = app.emit(VOICE_STATE, VoiceState { channel_id: None, error: None });
+    Ok(())
 }
 
 #[tauri::command]
