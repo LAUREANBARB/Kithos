@@ -16,11 +16,21 @@ pub async fn run(
         tokio::select! {
             event = receiver.recv() => {
                 match event {
-                    Ok(Event::MessageNew(message)) => {
-                        if !visible_channels.contains(&message.channel_id) {
-                            continue;
+                    Ok(event @ Event::MessageNew(_)) => {
+                        if let Event::MessageNew(message) = &event {
+                            if !visible_channels.contains(&message.channel_id) {
+                                continue;
+                            }
                         }
-                        let Ok(text) = serde_json::to_string(&Event::MessageNew(message)) else {
+                        let Ok(text) = serde_json::to_string(&event) else {
+                            continue;
+                        };
+                        if sink.send(WsMessage::Text(text.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Ok(event) => {
+                        let Ok(text) = serde_json::to_string(&event) else {
                             continue;
                         };
                         if sink.send(WsMessage::Text(text.into())).await.is_err() {

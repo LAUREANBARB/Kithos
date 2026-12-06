@@ -79,6 +79,14 @@ pub struct UserSummary {
     pub id: i64,
     pub username: String,
     pub display_name: String,
+    #[serde(default)]
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub user: UserSummary,
+    pub role: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -139,6 +147,7 @@ pub struct MessagePage {
 #[serde(tag = "type", content = "data", rename_all = "snake_case")]
 pub enum Event {
     MessageNew(Message),
+    PresenceChanged { user_id: i64, online: bool },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

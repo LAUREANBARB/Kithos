@@ -7,6 +7,25 @@ use common::{call, first_text_channel, register, setup};
 use futures_util::StreamExt;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 
+type Socket = tokio_tungstenite::WebSocketStream<
+    tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+>;
+
+async fn read_until(socket: &mut Socket, wanted: &str, within: Duration) -> Option<serde_json::Value> {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        let frame = tokio::time::timeout(remaining, socket.next()).await.ok()??.ok()?;
+        let value: serde_json::Value = serde_json::from_str(&frame.into_text().ok()?).ok()?;
+        if value["type"] == wanted {
+            return Some(value);
+        }
+    }
+}
+
 async fn serve(router: axum::Router) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
@@ -44,14 +63,9 @@ async fn a_posted_message_reaches_a_connected_listener() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+    let event = read_until(&mut socket, "message_new", Duration::from_secs(5))
         .await
-        .expect("event timed out")
-        .expect("stream ended")
-        .expect("websocket error");
-
-    let event: serde_json::Value = serde_json::from_str(&frame.into_text().expect("text frame")).unwrap();
-    assert_eq!(event["type"], "message_new");
+        .expect("event timed out");
     assert_eq!(event["data"]["body"], "live message");
     assert_eq!(event["data"]["channel_id"], channel);
 
@@ -118,8 +132,8 @@ async fn events_do_not_leak_across_guilds() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let leaked = tokio::time::timeout(Duration::from_millis(500), socket.next()).await;
-    assert!(leaked.is_err(), "alice received an event from a guild she is not in");
+    let leaked = read_until(&mut socket, "message_new", Duration::from_millis(500)).await;
+    assert!(leaked.is_none(), "alice received an event from a guild she is not in");
 
     let (status, _) = call(
         &router,
@@ -131,11 +145,8 @@ async fn events_do_not_leak_across_guilds() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    let frame = tokio::time::timeout(Duration::from_secs(5), socket.next())
+    let event = read_until(&mut socket, "message_new", Duration::from_secs(5))
         .await
-        .expect("event timed out")
-        .expect("stream ended")
-        .expect("websocket error");
-    let event: serde_json::Value = serde_json::from_str(&frame.into_text().expect("text frame")).unwrap();
+        .expect("event timed out");
     assert_eq!(event["data"]["body"], "for alice");
 }

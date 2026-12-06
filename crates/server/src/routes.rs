@@ -11,7 +11,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use kithos_proto::{
     normalize_username, validate_username, Attachment, AuthResponse, Channel, ChannelKind, ErrorBody,
-    CreateDmRequest, DmChannel, Event, Guild, JoinRoom, LoginRequest, Message, MessagePage,
+    CreateDmRequest, DmChannel, Event, Guild, JoinRoom, LoginRequest, Member, Message, MessagePage,
     RegisterRequest, SendMessageRequest, UpdateProfileRequest, UploadResponse, User, UserSummary,
     ATTACHMENTS_PER_MESSAGE, BIO_MAX, DISPLAY_NAME_MAX,
     MESSAGE_MAX, PAGE_DEFAULT, PAGE_MAX, PASSWORD_MIN, PROTOCOL_HEADER, PROTOCOL_VERSION,
@@ -64,6 +64,7 @@ pub struct AppState {
     pub livekit: Option<LiveKitConfig>,
     invite: Option<String>,
     attempts: std::sync::Arc<std::sync::Mutex<HashMap<String, Attempts>>>,
+    online: std::sync::Arc<std::sync::Mutex<HashSet<i64>>>,
 }
 
 impl AppState {
@@ -87,6 +88,26 @@ impl AppState {
             livekit,
             invite: std::env::var("KITHOS_INVITE").ok().filter(|v| !v.trim().is_empty()),
             attempts: std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())),
+            online: std::sync::Arc::new(std::sync::Mutex::new(HashSet::new())),
+        }
+    }
+
+    fn online_ids(&self) -> HashSet<i64> {
+        self.online.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn set_online(&self, user_id: i64, online: bool) {
+        let changed = {
+            let mut ids = self.online.lock().unwrap_or_else(|e| e.into_inner());
+            if online {
+                ids.insert(user_id)
+            } else {
+                ids.remove(&user_id)
+            }
+        };
+
+        if changed {
+            let _ = self.events.send(Event::PresenceChanged { user_id, online });
         }
     }
 
@@ -127,6 +148,7 @@ pub fn app(state: AppState) -> Router {
         .route("/guilds", get(guilds))
         .route("/users", get(users))
         .route("/dms", get(dms).post(create_dm))
+        .route("/guilds/{id}/members", get(guild_members))
         .route("/channels/{id}/messages", get(list_messages).post(post_message))
         .route("/channels/{id}/messages/search", get(search_messages))
         .route("/channels/{id}/join", post(join_channel))
@@ -748,6 +770,7 @@ fn is_file_token(token: &str) -> bool {
 async fn users(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<UserSummary>>, ApiError> {
     let user = current_user(&state, &headers).await?;
 
+    let online = state.online_ids();
     let rows = sqlx::query(
         "select id, username, display_name from users where id != ? order by display_name collate nocase",
     )
@@ -756,7 +779,7 @@ async fn users(State(state): State<AppState>, headers: HeaderMap) -> Result<Json
     .await
     .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
 
-    Ok(Json(rows.into_iter().map(row_to_summary).collect()))
+    Ok(Json(rows.into_iter().map(|row| row_to_summary(row, &online)).collect()))
 }
 
 async fn dms(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<Vec<DmChannel>>, ApiError> {
@@ -777,15 +800,21 @@ async fn dms(State(state): State<AppState>, headers: HeaderMap) -> Result<Json<V
     .await
     .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
 
+    let online = state.online_ids();
+
     Ok(Json(
         rows.into_iter()
-            .map(|row| DmChannel {
-                id: row.try_get("id").unwrap_or_default(),
-                user: UserSummary {
-                    id: row.try_get("user_id").unwrap_or_default(),
-                    username: row.try_get("username").unwrap_or_default(),
-                    display_name: row.try_get("display_name").unwrap_or_default(),
-                },
+            .map(|row| {
+                let id: i64 = row.try_get("user_id").unwrap_or_default();
+                DmChannel {
+                    id: row.try_get("id").unwrap_or_default(),
+                    user: UserSummary {
+                        id,
+                        username: row.try_get("username").unwrap_or_default(),
+                        display_name: row.try_get("display_name").unwrap_or_default(),
+                        online: online.contains(&id),
+                    },
+                }
             })
             .collect(),
     ))
@@ -844,15 +873,60 @@ async fn create_dm(
         }
     };
 
-    Ok(Json(DmChannel { id: channel_id, user: row_to_summary(other) }))
+    let online = state.online_ids();
+    Ok(Json(DmChannel { id: channel_id, user: row_to_summary(other, &online) }))
 }
 
-fn row_to_summary(row: sqlx::sqlite::SqliteRow) -> UserSummary {
+fn row_to_summary(row: sqlx::sqlite::SqliteRow, online: &HashSet<i64>) -> UserSummary {
+    let id: i64 = row.try_get("id").unwrap_or_default();
     UserSummary {
-        id: row.try_get("id").unwrap_or_default(),
+        id,
         username: row.try_get("username").unwrap_or_default(),
         display_name: row.try_get("display_name").unwrap_or_default(),
+        online: online.contains(&id),
     }
+}
+
+async fn guild_members(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(guild_id): Path<i64>,
+) -> Result<Json<Vec<Member>>, ApiError> {
+    let user = current_user(&state, &headers).await?;
+
+    let member = sqlx::query_scalar::<_, i64>(
+        "select 1 from members where guild_id = ? and user_id = ?",
+    )
+    .bind(guild_id)
+    .bind(user.id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    if member.is_none() {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "not a member of this server"));
+    }
+
+    let online = state.online_ids();
+    let rows = sqlx::query(
+        "select u.id, u.username, u.display_name, m.role
+         from members m join users u on u.id = m.user_id
+         where m.guild_id = ?
+         order by case m.role when 'admin' then 0 else 1 end, u.display_name collate nocase",
+    )
+    .bind(guild_id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "lookup failed"))?;
+
+    Ok(Json(
+        rows.into_iter()
+            .map(|row| {
+                let role = row.try_get("role").unwrap_or_default();
+                Member { user: row_to_summary(row, &online), role }
+            })
+            .collect(),
+    ))
 }
 
 async fn join_channel(
@@ -917,7 +991,14 @@ async fn events(
     let user = current_user(&state, &headers).await?;
     let visible = visible_channels(&state.pool, user.id).await?;
     let receiver = state.events.subscribe();
-    Ok(ws.on_upgrade(move |socket| crate::ws::run(socket, receiver, visible)))
+    let socket_state = state.clone();
+    let user_id = user.id;
+
+    Ok(ws.on_upgrade(move |socket| async move {
+        socket_state.set_online(user_id, true);
+        crate::ws::run(socket, receiver, visible).await;
+        socket_state.set_online(user_id, false);
+    }))
 }
 
 async fn visible_channels(pool: &SqlitePool, user_id: i64) -> Result<HashSet<i64>, ApiError> {
