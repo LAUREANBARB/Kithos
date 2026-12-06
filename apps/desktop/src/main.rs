@@ -1,4 +1,8 @@
 mod api;
+#[cfg(target_os = "linux")]
+mod voice;
+#[cfg(not(target_os = "linux"))]
+#[path = "voice_stub.rs"]
 mod voice;
 
 fn main() {
