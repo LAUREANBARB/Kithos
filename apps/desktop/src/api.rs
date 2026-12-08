@@ -47,7 +47,7 @@ pub struct VoiceSession {
     channel_id: i64,
     room: std::sync::Arc<Room>,
     share: Option<Share>,
-    audio: Option<PlatformAudio>,
+    _audio: Option<PlatformAudio>,
     mic: Option<LocalAudioTrack>,
 }
 
@@ -400,7 +400,7 @@ async fn join_voice_inner(
         channel_id,
         room: std::sync::Arc::clone(&room),
         share: None,
-        audio,
+        _audio: audio,
         mic,
     });
 
