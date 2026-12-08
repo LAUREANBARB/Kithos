@@ -853,3 +853,23 @@ img.avatar {
 .voice-actions button {
   flex: 1;
 }
+
+.icon-button.muted {
+  color: var(--danger);
+}
+
+.icon-button {
+  position: relative;
+}
+
+.icon-button.muted::after {
+  content: "";
+  position: absolute;
+  left: 5px;
+  right: 5px;
+  top: 50%;
+  height: 2px;
+  background: currentColor;
+  border-radius: 2px;
+  transform: rotate(-45deg);
+}

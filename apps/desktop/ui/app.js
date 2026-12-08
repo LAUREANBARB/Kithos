@@ -17,6 +17,7 @@ const state = {
   voiceChannel: null,
   sharing: false,
   mic: true,
+  deafened: false,
   voiceOccupancy: [],
   voiceSince: null,
   voiceTimer: null,
@@ -30,6 +31,10 @@ const state = {
 };
 
 const byId = (id) => document.getElementById(id);
+
+function reportError(message) {
+  console.error("[kithos]", message);
+}
 
 function showError(message) {
   const node = byId("auth-error");
@@ -181,9 +186,7 @@ async function enterApp(user) {
 
   await refreshVoiceOccupancy();
 
-  invoke("connect_events").catch(() => {
-    byId("connection").textContent = "offline";
-  });
+  invoke("connect_events").catch(() => reportError("event stream offline"));
 }
 
 function initials(name) {
@@ -493,7 +496,7 @@ async function startDm(user) {
     state.dms = await invoke("dms");
     await openDm(dm);
   } catch (error) {
-    byId("connection").textContent = String(error);
+    reportError(String(error));
   }
 }
 
@@ -655,7 +658,7 @@ async function toggleVoice(channel) {
       await invoke("join_voice", { channelId: channel.id });
     }
   } catch (error) {
-    byId("connection").textContent = String(error);
+    reportError(String(error));
   }
 }
 
@@ -672,7 +675,7 @@ async function sendMessage(event) {
     await invoke("send_message", { channelId: state.channel.id, body });
   } catch (error) {
     input.value = body;
-    byId("connection").textContent = String(error);
+    reportError(String(error));
   }
 }
 
@@ -801,10 +804,14 @@ function updateVoiceTimer() {
   node.textContent = `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function applyVoiceState(channelId, sharing, mic) {
+function applyVoiceState(channelId, sharing, mic, deafened) {
   state.voiceChannel = channelId;
   state.sharing = Boolean(sharing);
   state.mic = mic !== false;
+  state.deafened = Boolean(deafened);
+
+  byId("mic-button").classList.toggle("muted", !state.mic);
+  byId("deafen-button").classList.toggle("muted", state.deafened);
 
   const panel = byId("voice-panel");
   panel.hidden = !channelId;
@@ -814,7 +821,7 @@ function applyVoiceState(channelId, sharing, mic) {
     const name = channel ? channel.name : "voice";
     byId("voice-title").textContent = name;
     byId("share-open").textContent = state.sharing ? "Stop sharing" : "Share screen";
-    byId("mic-toggle").textContent = state.mic ? "Mute" : "Unmute";
+
 
     refreshVoiceOccupancy();
     renderSidebar();
@@ -834,7 +841,6 @@ function applyVoiceState(channelId, sharing, mic) {
   }
 
   renderSidebar();
-  byId("connection").textContent = state.sharing ? "sharing screen" : "connected";
 }
 
 async function toggleShareMenu() {
@@ -851,7 +857,7 @@ async function chooseShare(mode) {
   try {
     await invoke("share_screen", { mode });
   } catch (error) {
-    byId("connection").textContent = String(error);
+    reportError(String(error));
   }
 }
 
@@ -881,13 +887,22 @@ function wire() {
     }
   });
   byId("home-button").addEventListener("click", showHome);
-  byId("voice-leave").addEventListener("click", () => invoke("leave_voice"));
+  byId("voice-leave").addEventListener("click", () =>
+    invoke("leave_voice").catch((error) => reportError(String(error))),
+  );
   byId("share-open").addEventListener("click", toggleShareMenu);
-  byId("mic-toggle").addEventListener("click", async () => {
+  byId("mic-button").addEventListener("click", async () => {
     try {
       await invoke("set_mic", { enabled: !state.mic });
     } catch (error) {
-      byId("connection").textContent = String(error);
+      reportError(String(error));
+    }
+  });
+  byId("deafen-button").addEventListener("click", async () => {
+    try {
+      await invoke("set_deafen", { enabled: !state.deafened });
+    } catch (error) {
+      reportError(String(error));
     }
   });
   byId("panel-toggle").addEventListener("click", () => {
@@ -929,9 +944,14 @@ function wire() {
       }
     });
     listen("voice_state", (event) => {
-      applyVoiceState(event.payload.channel_id, event.payload.sharing, event.payload.mic);
+      applyVoiceState(
+        event.payload.channel_id,
+        event.payload.sharing,
+        event.payload.mic,
+        event.payload.deafened,
+      );
       if (event.payload.error) {
-        byId("connection").textContent = event.payload.error;
+        reportError(event.payload.error);
       }
     });
   }

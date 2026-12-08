@@ -40,6 +40,7 @@ pub struct VoiceState {
     pub channel_id: Option<i64>,
     pub sharing: bool,
     pub mic: bool,
+    pub deafened: bool,
     pub error: Option<String>,
 }
 
@@ -69,7 +70,13 @@ pub struct Session {
     token: Option<String>,
 }
 
+pub struct Preferences {
+    mic: bool,
+    deafened: bool,
+}
+
 pub struct AppState {
+    prefs: Mutex<Preferences>,
     session: Mutex<Session>,
     events: Mutex<Option<JoinHandle<()>>>,
     voice: Mutex<Option<VoiceSession>>,
@@ -78,6 +85,7 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         Self {
+            prefs: Mutex::new(Preferences { mic: true, deafened: false }),
             session: Mutex::new(Session {
                 base: option_env!("KITHOS_DEFAULT_SERVER")
                     .unwrap_or("http://127.0.0.1:8080")
@@ -393,6 +401,22 @@ async fn join_voice_inner(
         .map_err(|e| format!("cannot join the voice room: {e}"))?;
 
     let (audio, mic, warning) = start_microphone(&room).await;
+    let (mic_on, deafened) = {
+        let prefs = state.prefs.lock().await;
+        (prefs.mic && !prefs.deafened, prefs.deafened)
+    };
+
+    if let Some(track) = &mic {
+        if mic_on {
+            track.enable();
+        } else {
+            track.disable();
+        }
+    }
+
+    if deafened {
+        apply_deafen(&room, true);
+    }
 
     let mut room_events = events;
     tauri::async_runtime::spawn(async move { watch_remote_video(&mut room_events).await });
@@ -411,7 +435,8 @@ async fn join_voice_inner(
         VoiceState {
             channel_id: Some(channel_id),
             sharing: false,
-            mic: true,
+            mic: mic_on,
+            deafened,
             error: warning,
         },
     );
@@ -483,30 +508,90 @@ pub async fn set_mic(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
-    let guard = state.voice.lock().await;
-    let session = guard.as_ref().ok_or("join a voice channel first")?;
-    let mic = session.mic.as_ref().ok_or("no microphone in this session")?;
+    let (channel_id, sharing, deafened) = {
+        let mut prefs = state.prefs.lock().await;
+        if prefs.deafened && enabled {
+            prefs.deafened = false;
+        }
+        prefs.mic = enabled;
 
-    if enabled {
-        mic.enable();
-    } else {
-        mic.disable();
-    }
+        let guard = state.voice.lock().await;
+        if let Some(session) = guard.as_ref() {
+            if let Some(track) = &session.mic {
+                if enabled {
+                    track.enable();
+                } else {
+                    track.disable();
+                }
+            }
+        }
 
-    let channel_id = session.channel_id;
-    let sharing = session.share.is_some();
-    drop(guard);
+        let deafened = prefs.deafened;
+        (guard.as_ref().map(|session| session.channel_id), guard.as_ref().and_then(|session| session.share.as_ref()).is_some(), deafened)
+    };
+
+    let _ = app.emit(
+        VOICE_STATE,
+        VoiceState { channel_id, sharing, mic: enabled, deafened, error: None },
+    );
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn set_deafen(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let (channel_id, sharing, mic_on) = {
+        let mut prefs = state.prefs.lock().await;
+        prefs.deafened = enabled;
+        if enabled {
+            prefs.mic = false;
+        }
+
+        let mic_on = prefs.mic;
+        let guard = state.voice.lock().await;
+
+        if let Some(session) = guard.as_ref() {
+            if let Some(track) = &session.mic {
+                if mic_on {
+                    track.enable();
+                } else {
+                    track.disable();
+                }
+            }
+            apply_deafen(&session.room, enabled);
+        }
+
+        (guard.as_ref().map(|session| session.channel_id), guard.as_ref().and_then(|session| session.share.as_ref()).is_some(), mic_on)
+    };
 
     let _ = app.emit(
         VOICE_STATE,
         VoiceState {
-            channel_id: Some(channel_id),
+            channel_id,
             sharing,
-            mic: enabled,
+            mic: mic_on,
+            deafened: enabled,
             error: None,
         },
     );
     Ok(())
+}
+
+fn apply_deafen(room: &Room, deafened: bool) {
+    for participant in room.remote_participants().values() {
+        for publication in participant.track_publications().values() {
+            if let Some(RemoteTrack::Audio(track)) = publication.track() {
+                if deafened {
+                    track.disable();
+                } else {
+                    track.enable();
+                }
+            }
+        }
+    }
 }
 
 #[tauri::command]
@@ -538,7 +623,13 @@ pub async fn share_screen(app: AppHandle, state: State<'_, AppState>, mode: Stri
 
     let _ = app.emit(
         VOICE_STATE,
-        VoiceState { channel_id: Some(channel_id), sharing: true, mic: true, error: None },
+        VoiceState {
+            channel_id: Some(channel_id),
+            sharing: true,
+            mic: true,
+            deafened: false,
+            error: None,
+        },
     );
     Ok(())
 }
@@ -611,7 +702,13 @@ pub async fn stop_share(app: AppHandle, state: State<'_, AppState>) -> Result<()
 
     let _ = app.emit(
         VOICE_STATE,
-        VoiceState { channel_id: Some(channel_id), sharing: false, mic: true, error: None },
+        VoiceState {
+            channel_id: Some(channel_id),
+            sharing: false,
+            mic: true,
+            deafened: false,
+            error: None,
+        },
     );
     Ok(())
 }
@@ -621,7 +718,13 @@ pub async fn leave_voice(app: AppHandle, state: State<'_, AppState>) -> Result<(
     stop_voice(&state).await;
     let _ = app.emit(
         VOICE_STATE,
-        VoiceState { channel_id: None, sharing: false, mic: false, error: None },
+        VoiceState {
+            channel_id: None,
+            sharing: false,
+            mic: false,
+            deafened: false,
+            error: None,
+        },
     );
     Ok(())
 }
