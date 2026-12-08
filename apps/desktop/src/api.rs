@@ -8,7 +8,7 @@ use kithos_proto::{
 };
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::{
-    LocalAudioTrack, LocalTrack, Room, RoomEvent, RoomOptions, TrackSource, TrackSid,
+    LocalAudioTrack, LocalTrack, RemoteTrack, Room, RoomEvent, RoomOptions, TrackSource, TrackSid,
 };
 use livekit::PlatformAudio;
 use serde::de::DeserializeOwned;
@@ -49,7 +49,6 @@ pub struct VoiceSession {
     share: Option<Share>,
     audio: Option<PlatformAudio>,
     mic: Option<LocalAudioTrack>,
-    _events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
 }
 
 pub struct Share {
@@ -393,6 +392,9 @@ async fn join_voice_inner(
 
     let (audio, mic, warning) = start_microphone(&room).await;
 
+    let mut room_events = events;
+    tauri::async_runtime::spawn(async move { watch_remote_video(&mut room_events).await });
+
     let room = std::sync::Arc::new(room);
     *state.voice.lock().await = Some(VoiceSession {
         channel_id,
@@ -400,7 +402,6 @@ async fn join_voice_inner(
         share: None,
         audio,
         mic,
-        _events: events,
     });
 
     let _ = app.emit(
@@ -413,6 +414,41 @@ async fn join_voice_inner(
         },
     );
     Ok(())
+}
+
+async fn watch_remote_video(events: &mut tokio::sync::mpsc::UnboundedReceiver<RoomEvent>) {
+    while let Some(event) = events.recv().await {
+        let RoomEvent::TrackSubscribed { track, .. } = event else {
+            continue;
+        };
+        let RemoteTrack::Video(video) = track else {
+            continue;
+        };
+
+        let mut stream =
+            livekit::webrtc::video_stream::native::NativeVideoStream::new(video.rtc_track());
+
+        tauri::async_runtime::spawn(async move {
+            use futures_util::StreamExt;
+            let mut frames = 0u64;
+            let mut size = (0, 0);
+            let start = std::time::Instant::now();
+
+            while let Some(frame) = stream.next().await {
+                frames += 1;
+                size = (frame.buffer.as_ref().width(), frame.buffer.as_ref().height());
+                if frames % 60 == 0 && cfg!(debug_assertions) {
+                    let secs = start.elapsed().as_secs_f64();
+                    eprintln!(
+                        "remote video: {frames} frames at {}x{} ({:.1} fps)",
+                        size.0,
+                        size.1,
+                        frames as f64 / secs
+                    );
+                }
+            }
+        });
+    }
 }
 
 async fn start_microphone(
