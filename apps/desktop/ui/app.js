@@ -16,6 +16,7 @@ const state = {
   hasMore: false,
   voiceChannel: null,
   sharing: false,
+  mic: true,
   voiceOccupancy: [],
   voiceSince: null,
   voiceTimer: null,
@@ -408,10 +409,7 @@ async function renderSidebar() {
     if (channel.kind === "voice") {
       const occupied = state.voiceOccupancy.find((entry) => entry.channel_id === channel.id);
       for (const user of occupied ? occupied.users : []) {
-        const entry = voiceMemberRow({
-          name: user.display_name || user.username,
-          avatar_url: user.avatar_url,
-        });
+        const entry = voiceMemberRow(user);
         entry.classList.add("in-voice");
         body.append(entry);
       }
@@ -786,7 +784,7 @@ function voiceMemberRow(member) {
 
   const name = document.createElement("span");
   name.className = "name";
-  name.textContent = member.name;
+  name.textContent = member.display_name || member.username;
 
   row.append(avatarEl(member), name);
   return row;
@@ -803,9 +801,10 @@ function updateVoiceTimer() {
   node.textContent = `${minutes}:${String(seconds % 60).padStart(2, "0")}`;
 }
 
-function applyVoiceState(channelId, sharing) {
+function applyVoiceState(channelId, sharing, mic) {
   state.voiceChannel = channelId;
   state.sharing = Boolean(sharing);
+  state.mic = mic !== false;
 
   const panel = byId("voice-panel");
   panel.hidden = !channelId;
@@ -815,6 +814,7 @@ function applyVoiceState(channelId, sharing) {
     const name = channel ? channel.name : "voice";
     byId("voice-title").textContent = name;
     byId("share-open").textContent = state.sharing ? "Stop sharing" : "Share screen";
+    byId("mic-toggle").textContent = state.mic ? "Mute" : "Unmute";
 
     refreshVoiceOccupancy();
     renderSidebar();
@@ -883,6 +883,13 @@ function wire() {
   byId("home-button").addEventListener("click", showHome);
   byId("voice-leave").addEventListener("click", () => invoke("leave_voice"));
   byId("share-open").addEventListener("click", toggleShareMenu);
+  byId("mic-toggle").addEventListener("click", async () => {
+    try {
+      await invoke("set_mic", { enabled: !state.mic });
+    } catch (error) {
+      byId("connection").textContent = String(error);
+    }
+  });
   byId("panel-toggle").addEventListener("click", () => {
     state.panelHidden = !state.panelHidden;
     applyPanelVisibility();
@@ -922,7 +929,7 @@ function wire() {
       }
     });
     listen("voice_state", (event) => {
-      applyVoiceState(event.payload.channel_id, event.payload.sharing);
+      applyVoiceState(event.payload.channel_id, event.payload.sharing, event.payload.mic);
       if (event.payload.error) {
         byId("connection").textContent = event.payload.error;
       }

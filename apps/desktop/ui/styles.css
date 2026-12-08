@@ -844,3 +844,12 @@ img.avatar {
   gap: 10px;
   align-items: flex-start;
 }
+
+.voice-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.voice-actions button {
+  flex: 1;
+}

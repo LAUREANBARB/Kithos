@@ -33,6 +33,7 @@ fn main() {
             api::send_message,
             api::connect_events,
             api::join_voice,
+            api::set_mic,
             api::share_screen,
             api::voice_occupancy,
             api::server_base,

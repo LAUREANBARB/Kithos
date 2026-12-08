@@ -6,7 +6,11 @@ use kithos_proto::{
     MessagePage, RegisterRequest, SendMessageRequest, UpdateProfileRequest, User, UserSummary,
     UploadResponse, VoiceOccupancy, PROTOCOL_HEADER, PROTOCOL_VERSION,
 };
-use livekit::prelude::{Room, RoomEvent, RoomOptions, TrackSid};
+use livekit::options::TrackPublishOptions;
+use livekit::prelude::{
+    LocalAudioTrack, LocalTrack, Room, RoomEvent, RoomOptions, TrackSource, TrackSid,
+};
+use livekit::PlatformAudio;
 use serde::de::DeserializeOwned;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::Mutex;
@@ -35,6 +39,7 @@ pub struct PresenceChange {
 pub struct VoiceState {
     pub channel_id: Option<i64>,
     pub sharing: bool,
+    pub mic: bool,
     pub error: Option<String>,
 }
 
@@ -42,6 +47,8 @@ pub struct VoiceSession {
     channel_id: i64,
     room: std::sync::Arc<Room>,
     share: Option<Share>,
+    audio: Option<PlatformAudio>,
+    mic: Option<LocalAudioTrack>,
     _events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
 }
 
@@ -384,17 +391,84 @@ async fn join_voice_inner(
         .await
         .map_err(|e| format!("cannot join the voice room: {e}"))?;
 
+    let (audio, mic, warning) = start_microphone(&room).await;
+
     let room = std::sync::Arc::new(room);
     *state.voice.lock().await = Some(VoiceSession {
         channel_id,
         room: std::sync::Arc::clone(&room),
         share: None,
+        audio,
+        mic,
         _events: events,
     });
 
     let _ = app.emit(
         VOICE_STATE,
-        VoiceState { channel_id: Some(channel_id), sharing: false, error: None },
+        VoiceState {
+            channel_id: Some(channel_id),
+            sharing: false,
+            mic: true,
+            error: warning,
+        },
+    );
+    Ok(())
+}
+
+async fn start_microphone(
+    room: &Room,
+) -> (Option<PlatformAudio>, Option<LocalAudioTrack>, Option<String>) {
+    let audio = match PlatformAudio::new() {
+        Ok(audio) => audio,
+        Err(error) => return (None, None, Some(format!("no microphone: {error}"))),
+    };
+
+    let track = LocalAudioTrack::create_audio_track("microphone", audio.rtc_source());
+    let published = room
+        .local_participant()
+        .publish_track(
+            LocalTrack::Audio(track.clone()),
+            TrackPublishOptions {
+                source: TrackSource::Microphone,
+                ..Default::default()
+            },
+        )
+        .await;
+
+    match published {
+        Ok(_) => (Some(audio), Some(track), None),
+        Err(error) => (None, None, Some(format!("microphone unavailable: {error}"))),
+    }
+}
+
+#[tauri::command]
+pub async fn set_mic(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), String> {
+    let guard = state.voice.lock().await;
+    let session = guard.as_ref().ok_or("join a voice channel first")?;
+    let mic = session.mic.as_ref().ok_or("no microphone in this session")?;
+
+    if enabled {
+        mic.enable();
+    } else {
+        mic.disable();
+    }
+
+    let channel_id = session.channel_id;
+    let sharing = session.share.is_some();
+    drop(guard);
+
+    let _ = app.emit(
+        VOICE_STATE,
+        VoiceState {
+            channel_id: Some(channel_id),
+            sharing,
+            mic: enabled,
+            error: None,
+        },
     );
     Ok(())
 }
@@ -428,7 +502,7 @@ pub async fn share_screen(app: AppHandle, state: State<'_, AppState>, mode: Stri
 
     let _ = app.emit(
         VOICE_STATE,
-        VoiceState { channel_id: Some(channel_id), sharing: true, error: None },
+        VoiceState { channel_id: Some(channel_id), sharing: true, mic: true, error: None },
     );
     Ok(())
 }
@@ -501,7 +575,7 @@ pub async fn stop_share(app: AppHandle, state: State<'_, AppState>) -> Result<()
 
     let _ = app.emit(
         VOICE_STATE,
-        VoiceState { channel_id: Some(channel_id), sharing: false, error: None },
+        VoiceState { channel_id: Some(channel_id), sharing: false, mic: true, error: None },
     );
     Ok(())
 }
@@ -511,7 +585,7 @@ pub async fn leave_voice(app: AppHandle, state: State<'_, AppState>) -> Result<(
     stop_voice(&state).await;
     let _ = app.emit(
         VOICE_STATE,
-        VoiceState { channel_id: None, sharing: false, error: None },
+        VoiceState { channel_id: None, sharing: false, mic: false, error: None },
     );
     Ok(())
 }
