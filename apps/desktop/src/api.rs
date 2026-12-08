@@ -431,18 +431,16 @@ async fn watch_remote_video(events: &mut tokio::sync::mpsc::UnboundedReceiver<Ro
         tauri::async_runtime::spawn(async move {
             use futures_util::StreamExt;
             let mut frames = 0u64;
-            let mut size = (0, 0);
             let start = std::time::Instant::now();
 
             while let Some(frame) = stream.next().await {
                 frames += 1;
-                size = (frame.buffer.as_ref().width(), frame.buffer.as_ref().height());
                 if frames % 60 == 0 && cfg!(debug_assertions) {
                     let secs = start.elapsed().as_secs_f64();
                     eprintln!(
                         "remote video: {frames} frames at {}x{} ({:.1} fps)",
-                        size.0,
-                        size.1,
+                        frame.buffer.as_ref().width(),
+                        frame.buffer.as_ref().height(),
                         frames as f64 / secs
                     );
                 }
