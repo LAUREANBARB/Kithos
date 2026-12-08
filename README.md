@@ -77,6 +77,24 @@ commercial use. Third-party components keep their own terms, see
 
 Copyright (c) 2026 DVRKXN. All rights reserved.
 
+## Repository versus instance
+
+The repository is code. An instance is data.
+
+Guilds, members, roles, messages, direct conversations, attachments and session
+tokens all live in the instance's SQLite file and uploads directory. None of it
+is in git, and none of it travels with a build. Two people hosting the same
+commit share no data and no users.
+
+The list of people allowed in is the invite code, which belongs to the instance
+and not the code. Set `KITHOS_INVITE` and share it the way you would share a
+private server link: with whomever you want inside, and rotate it when that list
+should stop working.
+
+So publishing the code does not publish your group. Anyone who wants their own
+server builds the same commit, points it at their own domain, sets their own
+invite and database path, and starts from an empty instance.
+
 ## Running your own instance
 
 Nothing in the repository points at anyone's server. An instance is defined by
