@@ -12,9 +12,9 @@
       {
         "label": "main",
         "title": "Kithos",
-        "width": 1100,
+        "width": 1280,
         "height": 720,
-        "minWidth": 720,
+        "minWidth": 800,
         "minHeight": 480
       }
     ],

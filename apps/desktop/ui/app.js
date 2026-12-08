@@ -24,7 +24,7 @@ const state = {
   picking: false,
   members: [],
   serverBase: "",
-  panelHidden: false,
+  panelHidden: null,
   pendingAvatar: null,
   pendingBanner: null,
   userIndex: new Map(),
@@ -134,7 +134,8 @@ function rebuildUserIndex() {
 
 function applyPanelVisibility() {
   const app = byId("app");
-  const hidden = state.panelHidden || app.clientWidth < 1200;
+  const hidden =
+    state.panelHidden === null ? app.clientWidth < 1200 : !state.panelHidden;
   app.classList.toggle("panel-hidden", hidden);
 }
 
@@ -250,7 +251,7 @@ async function renderHomeUsers() {
 
   const online = state.users.filter((user) => user.online);
   const heading = document.createElement("h3");
-  heading.textContent = `Online — ${online.length}`;
+  heading.textContent = online.length ? `Online — ${online.length}` : "Online";
   list.append(heading);
 
   if (!online.length) {
@@ -363,13 +364,25 @@ async function showGuild(guild) {
   }
 }
 
+let sidebarRender = 0;
+
 async function renderSidebar() {
+  const token = ++sidebarRender;
+  let dms = null;
+
+  if (state.view === "home") {
+    dms = await invoke("dms");
+    if (token !== sidebarRender) {
+      return;
+    }
+    state.dms = dms;
+  }
+
   const body = byId("sidebar-body");
   body.innerHTML = "";
   rebuildUserIndex();
 
   if (state.view === "home") {
-    state.dms = await invoke("dms");
     for (const dm of state.dms) {
       body.append(dmRow(dm));
     }
@@ -421,18 +434,19 @@ async function renderSidebar() {
 }
 
 function dmRow(dm) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.className = "channel dm-row";
+  const row = document.createElement("div");
+  row.className = "channel dm-row";
+  row.tabIndex = 0;
+  row.setAttribute("role", "button");
   if (state.channel && state.channel.id === dm.id) {
-    button.classList.add("active");
+    row.classList.add("active");
   }
 
-  button.append(avatarEl(dm.user));
+  row.append(avatarEl(dm.user));
   const text = document.createElement("span");
   text.className = "dm-name";
   text.textContent = dm.user.display_name || dm.user.username;
-  button.append(text);
+  row.append(text);
 
   const remove = document.createElement("button");
   remove.type = "button";
@@ -450,15 +464,21 @@ function dmRow(dm) {
     }
     await renderSidebar();
   });
-  button.append(remove);
+  row.append(remove);
 
-  button.addEventListener("click", () => openDm(dm));
-  button.addEventListener("contextmenu", (event) => {
+  row.addEventListener("click", () => openDm(dm));
+  row.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      openDm(dm);
+    }
+  });
+  row.addEventListener("contextmenu", (event) => {
     event.preventDefault();
     openProfile(dm.user);
   });
 
-  return button;
+  return row;
 }
 
 function sidebarRow(label, marker, active, onClick) {
@@ -615,13 +635,16 @@ function appendMessage(message) {
     return;
   }
   const list = byId("messages");
+  const atBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 40;
   const empty = list.querySelector(".empty");
   if (empty) {
     empty.remove();
   }
   state.messages.push(message);
   list.append(messageNode(message));
-  scrollToBottom();
+  if (atBottom) {
+    scrollToBottom();
+  }
 }
 
 function scrollToBottom() {
@@ -763,6 +786,9 @@ async function saveProfile(event) {
 
 async function signOut() {
   await invoke("logout");
+  byId("settings-overlay").hidden = true;
+  byId("profile-overlay").hidden = true;
+  byId("password").value = "";
   state.user = null;
   state.messages = [];
   state.channel = null;
@@ -824,7 +850,6 @@ function applyVoiceState(channelId, sharing, mic, deafened) {
 
 
     refreshVoiceOccupancy();
-    renderSidebar();
 
     if (!state.voiceSince) {
       state.voiceSince = Date.now();
@@ -906,7 +931,7 @@ function wire() {
     }
   });
   byId("panel-toggle").addEventListener("click", () => {
-    state.panelHidden = !state.panelHidden;
+    state.panelHidden = byId("app").classList.contains("panel-hidden");
     applyPanelVisibility();
   });
   byId("profile-close").addEventListener("click", () => {

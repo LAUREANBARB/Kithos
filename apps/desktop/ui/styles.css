@@ -10,7 +10,7 @@
   --online: #3ddc84;
   --danger: #ff6b6b;
 
-  --font-ui: ui-sans-serif, system-ui, sans-serif;
+  --font-ui: "Inter", "Segoe UI", "Helvetica Neue", "DejaVu Sans", "Noto Sans", sans-serif;
   --font-size-ui: 14px;
   --radius: 8px;
 }
@@ -58,8 +58,8 @@ button:hover {
 
 button.ghost {
   background: transparent;
-  color: var(--muted);
-  border: 1px solid var(--line);
+  color: var(--text);
+  border: 1px solid #2c2c2c;
 }
 
 button.ghost:hover {
@@ -311,6 +311,7 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
+  white-space: nowrap;
   padding: 7px 10px;
   border-radius: 6px;
   color: var(--muted);
@@ -597,13 +598,17 @@ textarea {
   inset: 0;
   background: rgba(0, 0, 0, 0.72);
   display: flex;
-  align-items: center;
   justify-content: center;
+  overflow-y: auto;
+  padding: 24px;
   z-index: 10;
 }
 
 .settings-card {
   width: 380px;
+  margin: auto;
+  max-height: calc(100vh - 48px);
+  overflow-y: auto;
   background: #0a0a0a;
   border: 1px solid var(--line);
   border-radius: 14px;
@@ -722,6 +727,21 @@ img.avatar {
 
 .dm-row {
   position: relative;
+  cursor: pointer;
+}
+
+.dm-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.channel > span:last-of-type {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .dm-remove {
