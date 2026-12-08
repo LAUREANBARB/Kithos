@@ -76,3 +76,21 @@ commercial use. Third-party components keep their own terms, see
 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 
 Copyright (c) 2026 DVRKXN. All rights reserved.
+
+## Running your own instance
+
+Nothing in the repository points at anyone's server. An instance is defined by
+its environment, so two hosts running the same build are unrelated.
+
+Copy `.env.example` to wherever your process manager keeps secrets, fill it in,
+and start the server with those variables. The domain, LiveKit credentials and
+invite code stay on your machine, never in git.
+
+The client takes its server address at runtime. To ship a build that already
+points at one instance, bake it in at compile time:
+
+```
+KITHOS_DEFAULT_SERVER=https://kithos.example.com cargo build -p kithos-desktop
+```
+
+A build from source without that variable defaults to localhost.

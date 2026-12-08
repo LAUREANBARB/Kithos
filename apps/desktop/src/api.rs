@@ -79,7 +79,9 @@ impl AppState {
     pub fn new() -> Self {
         Self {
             session: Mutex::new(Session {
-                base: "http://127.0.0.1:8080".to_string(),
+                base: option_env!("KITHOS_DEFAULT_SERVER")
+                    .unwrap_or("http://127.0.0.1:8080")
+                    .to_string(),
                 token: None,
             }),
             events: Mutex::new(None),
